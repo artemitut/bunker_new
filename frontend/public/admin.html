@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title data-i18n="admin.title">Адмін-панель</title>
+  <link rel="stylesheet" href="/css/admin.css">
+</head>
+<body class="is-loading">
+  <a class="skip-link" href="#admin-main" data-i18n="app.skip_to_content">Перейти до вмісту</a>
+
+  <header class="admin-topbar">
+    <div class="admin-brand">
+      <button type="button" class="icon-btn nav-toggle" id="nav-toggle" aria-controls="admin-nav" aria-expanded="false"
+              data-i18n-aria-label="nav.open_menu">
+        <span aria-hidden="true">☰</span>
+      </button>
+      <span class="admin-logo" data-i18n="app.title">Бункер</span>
+      <span class="admin-brand-sep" aria-hidden="true">·</span>
+      <span class="admin-brand-title" data-i18n="admin.title">Адмін-панель</span>
+    </div>
+    <div class="admin-topbar-actions">
+      <nav class="lang-switch" aria-label="Мова інтерфейсу" data-i18n-aria-label="lang.label">
+        <button type="button" data-lang="uk" aria-pressed="true">UK</button>
+        <button type="button" data-lang="en" aria-pressed="false">EN</button>
+        <button type="button" data-lang="de" aria-pressed="false">DE</button>
+      </nav>
+      <span class="admin-user" id="admin-user" hidden></span>
+      <a class="btn btn-ghost btn-sm" href="/" data-i18n="admin.back_to_game">До гри</a>
+      <button type="button" class="btn btn-ghost btn-sm" id="logout-btn" data-i18n="nav.logout" hidden>Вийти</button>
+    </div>
+  </header>
+
+  <!-- Окремий вхід для адміністратора -->
+  <main class="login-screen" id="login-screen" hidden>
+    <form class="login-card" id="login-form" novalidate>
+      <h1 data-i18n="admin.login.title">Вхід для адміністратора</h1>
+      <p class="muted" data-i18n="admin.login.subtitle">Доступ лише для облікових записів з роллю admin</p>
+      <div class="form-row">
+        <label for="login-username" data-i18n="auth.username">Ім'я користувача</label>
+        <input id="login-username" name="login" type="text" autocomplete="username" required maxlength="255"
+               data-i18n-placeholder="auth.username_placeholder">
+      </div>
+      <div class="form-row">
+        <label for="login-password" data-i18n="auth.password">Пароль</label>
+        <div class="password-field">
+          <input id="login-password" name="password" type="password" autocomplete="current-password" required maxlength="72"
+                 data-i18n-placeholder="auth.password_placeholder">
+          <button type="button" class="icon-btn" id="toggle-password" aria-pressed="false"
+                  data-i18n-aria-label="auth.show_password" data-i18n-title="auth.show_password">
+            <span aria-hidden="true">👁</span>
+          </button>
+        </div>
+      </div>
+      <p class="form-error" id="login-error" role="alert" hidden></p>
+      <button type="submit" class="btn btn-primary btn-block" id="login-submit" data-i18n="admin.login.submit">Увійти</button>
+    </form>
+  </main>
+
+  <!-- Робоча область адмін-панелі -->
+  <div class="admin-layout" id="admin-app" hidden>
+    <nav class="admin-nav" id="admin-nav" aria-label="Розділи адмін-панелі" data-i18n-aria-label="admin.sections.label">
+      <div class="nav-group">
+        <h2 class="nav-group-title" data-i18n="admin.sections.dictionaries">Довідники</h2>
+        <ul class="nav-list">
+          <li><a href="#/dict/professions" data-route="dict/professions" data-i18n="admin.dictionaries.professions">Професії</a></li>
+          <li><a href="#/dict/biologies" data-route="dict/biologies" data-i18n="admin.dictionaries.biologies">Біологія</a></li>
+          <li><a href="#/dict/health" data-route="dict/health" data-i18n="admin.dictionaries.health">Здоров'я</a></li>
+          <li><a href="#/dict/hobbies" data-route="dict/hobbies" data-i18n="admin.dictionaries.hobbies">Хобі</a></li>
+          <li><a href="#/dict/skills" data-route="dict/skills" data-i18n="admin.dictionaries.skills">Навички</a></li>
+          <li><a href="#/dict/traits" data-route="dict/traits" data-i18n="admin.dictionaries.traits">Риси характеру</a></li>
+          <li><a href="#/dict/phobias" data-route="dict/phobias" data-i18n="admin.dictionaries.phobias">Фобії</a></li>
+          <li><a href="#/dict/personal-items" data-route="dict/personal-items" data-i18n="admin.dictionaries.personal_items">Особисті речі</a></li>
+        </ul>
+      </div>
+      <div class="nav-group">
+        <h2 class="nav-group-title" data-i18n="admin.sections.action_cards">Картки дій</h2>
+        <ul class="nav-list">
+          <li><a href="#/dict/action-cards" data-route="dict/action-cards" data-i18n="admin.dictionaries.action_cards">Картки дій</a></li>
+        </ul>
+      </div>
+      <div class="nav-group">
+        <h2 class="nav-group-title" data-i18n="admin.sections.disasters_events">Катастрофи та події</h2>
+        <ul class="nav-list">
+          <li><a href="#/dict/disasters" data-route="dict/disasters" data-i18n="admin.dictionaries.disasters">Катастрофи</a></li>
+          <li><a href="#/dict/bunker-events" data-route="dict/bunker-events" data-i18n="admin.dictionaries.bunker_events">Події бункера</a></li>
+          <li><a href="#/dict/game-events" data-route="dict/game-events" data-i18n="admin.dictionaries.game_events">Ігрові події</a></li>
+        </ul>
+      </div>
+      <div class="nav-group">
+        <h2 class="nav-group-title" data-i18n="admin.sections.settings">Налаштування</h2>
+        <ul class="nav-list">
+          <li><a href="#/settings" data-route="settings" data-i18n="admin.settings.title">Налаштування гри</a></li>
+          <li><a href="#/lobbies" data-route="lobbies" data-i18n="admin.sections.lobbies">Лобі</a></li>
+          <li><a href="#/users" data-route="users" data-i18n="admin.sections.users">Користувачі</a></li>
+          <li><a href="#/stats" data-route="stats" data-i18n="admin.sections.stats">Статистика</a></li>
+        </ul>
+      </div>
+    </nav>
+
+    <main class="admin-main" id="admin-main" tabindex="-1" aria-live="polite">
+      <p class="muted" data-i18n="common.loading">Завантаження…</p>
+    </main>
+  </div>
+
+  <!-- Модальна форма створення / редагування -->
+  <dialog class="modal modal-wide" id="record-modal" aria-labelledby="record-modal-title">
+    <form method="dialog" class="modal-form" id="record-form" novalidate>
+      <header class="modal-header">
+        <h2 id="record-modal-title"></h2>
+        <button type="button" class="icon-btn" data-modal-close data-i18n-aria-label="common.close" data-i18n-title="common.close">
+          <span aria-hidden="true">✕</span>
+        </button>
+      </header>
+      <div class="modal-body" id="record-form-body"></div>
+      <p class="form-error" id="record-form-error" role="alert" hidden></p>
+      <footer class="modal-footer">
+        <button type="button" class="btn btn-ghost" data-modal-close data-i18n="common.cancel">Скасувати</button>
+        <button type="submit" class="btn btn-primary" id="record-form-submit" data-i18n="common.save">Зберегти</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <!-- Підтвердження дій -->
+  <dialog class="modal modal-narrow" id="confirm-modal" aria-labelledby="confirm-modal-text">
+    <form method="dialog" class="modal-form">
+      <div class="modal-body">
+        <p id="confirm-modal-text"></p>
+      </div>
+      <footer class="modal-footer">
+        <button type="submit" value="cancel" class="btn btn-ghost" data-i18n="common.cancel">Скасувати</button>
+        <button type="submit" value="confirm" class="btn btn-danger" id="confirm-modal-ok" data-i18n="common.confirm">Підтвердити</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <div class="toasts" id="toasts" role="status" aria-live="polite" aria-label="Сповіщення" data-i18n-aria-label="a11y.notifications"></div>
+
+  <noscript><p class="noscript" data-i18n="app.noscript">Для гри потрібен увімкнений JavaScript.</p></noscript>
+
+  <script src="/js/i18n.js"></script>
+  <script src="/js/admin.js"></script>
+</body>
+</html>

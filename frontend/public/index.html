@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="uk" dir="ltr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#101318">
+  <title data-i18n="app.title">Бункер</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M8 40a24 24 0 0 1 48 0v16H8z' fill='%23f0a63a'/%3E%3Crect x='26' y='40' width='12' height='16' fill='%23101318'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/css/style.css">
+  <link rel="stylesheet" href="/css/scene3d.css">
+</head>
+<body class="is-loading">
+  <a class="skip-link" href="#main" data-i18n="app.skip_to_content">Перейти до вмісту</a>
+
+  <noscript><p class="noscript" data-i18n="app.noscript">Для гри потрібен увімкнений JavaScript.</p></noscript>
+
+  <header class="topbar" id="app-header">
+    <a class="logo" href="#/" aria-describedby="app-tagline">
+      <svg class="logo__icon" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><path d="M8 40a24 24 0 0 1 48 0v16H8z"/><rect class="logo__door" x="26" y="40" width="12" height="16"/></svg>
+      <span data-i18n="app.title">Бункер</span>
+    </a>
+    <span id="app-tagline" class="topbar__tagline" data-i18n="app.tagline">Мультиплеєрна гра на виживання</span>
+
+    <div class="topbar__actions">
+      <div class="user-chip" id="user-chip" hidden>
+        <span class="avatar avatar--sm" id="user-avatar" aria-hidden="true"></span>
+        <span class="user-chip__name" id="user-name"></span>
+        <span class="badge badge--muted" id="user-guest-badge" data-i18n="profile.guest_badge" hidden>Гість</span>
+      </div>
+
+      <div class="effects-switch" role="group" aria-label="Ефекти" data-i18n-aria-label="effects.title">
+        <button type="button" class="btn btn--ghost btn--sm btn--icon" data-sound-toggle aria-pressed="true"><span data-sound-icon aria-hidden="true">🔊</span></button>
+        <button type="button" class="btn btn--ghost btn--sm btn--icon" data-scene3d-toggle aria-pressed="true"><span aria-hidden="true" data-i18n="effects.scene3d_short">3D</span></button>
+      </div>
+
+      <div class="lang-switch" role="group" aria-label="Мова інтерфейсу" data-i18n-aria-label="lang.label">
+        <button type="button" class="lang-switch__btn" data-lang="uk" aria-pressed="true" data-i18n="lang.short_uk">UK</button>
+        <button type="button" class="lang-switch__btn" data-lang="en" aria-pressed="false" data-i18n="lang.short_en">EN</button>
+        <button type="button" class="lang-switch__btn" data-lang="de" aria-pressed="false" data-i18n="lang.short_de">DE</button>
+      </div>
+
+      <button type="button" class="btn btn--ghost btn--sm" id="btn-card-catalog" aria-haspopup="dialog" hidden>
+        <span aria-hidden="true">🃏</span>
+        <span class="btn__label" data-i18n="action_cards.catalog.button">Усі картки дій</span>
+      </button>
+
+      <button type="button" class="btn btn--ghost btn--sm" id="btn-logout" data-i18n="nav.logout" hidden>Вийти</button>
+    </div>
+  </header>
+
+  <div class="connection-banner" id="connection-banner" role="status" aria-live="polite" hidden>
+    <span class="connection-banner__dot" aria-hidden="true"></span>
+    <span id="connection-text"></span>
+    <button type="button" class="btn btn--sm btn--ghost" id="btn-reload" data-i18n="connection.reload" hidden>Перезавантажити сторінку</button>
+  </div>
+
+  <main id="main" class="main" tabindex="-1">
+    <!-- ───────────── Завантаження ───────────── -->
+    <section class="screen screen--loading" data-screen="loading" aria-busy="true">
+      <div class="spinner" aria-hidden="true"></div>
+      <p data-i18n="app.loading">Завантаження…</p>
+    </section>
+
+    <!-- ───────────── Вхід / реєстрація / гість ───────────── -->
+    <section class="screen screen--auth" data-screen="auth" aria-labelledby="auth-title" hidden>
+      <div class="panel auth-panel">
+        <h1 id="auth-title" class="panel__title" data-i18n="auth.title">Вхід до бункера</h1>
+        <p class="muted" data-i18n="auth.subtitle">Увійдіть, зареєструйтесь або грайте як гість</p>
+
+        <div class="tabs" role="tablist" aria-label="Спосіб входу" data-i18n-aria-label="auth.tabs_label">
+          <button type="button" class="tabs__tab" role="tab" id="tab-login" aria-controls="panel-login" aria-selected="true" data-auth-tab="login" data-i18n="auth.tab_login">Вхід</button>
+          <button type="button" class="tabs__tab" role="tab" id="tab-register" aria-controls="panel-register" aria-selected="false" tabindex="-1" data-auth-tab="register" data-i18n="auth.tab_register">Реєстрація</button>
+          <button type="button" class="tabs__tab" role="tab" id="tab-guest" aria-controls="panel-guest" aria-selected="false" tabindex="-1" data-auth-tab="guest" data-i18n="auth.tab_guest">Гість</button>
+        </div>
+
+        <div class="tabs__panel" role="tabpanel" id="panel-login" aria-labelledby="tab-login">
+          <form class="form" id="form-login" novalidate>
+            <div class="field">
+              <label for="login-login" data-i18n="auth.login_field">Ім'я користувача або email</label>
+              <input id="login-login" name="login" type="text" autocomplete="username" required maxlength="255" autocapitalize="none" spellcheck="false">
+            </div>
+            <div class="field">
+              <label for="login-password" data-i18n="auth.password">Пароль</label>
+              <div class="field__with-btn">
+                <input id="login-password" name="password" type="password" autocomplete="current-password" required maxlength="72" data-i18n-placeholder="auth.password_placeholder">
+                <button type="button" class="btn btn--icon" data-toggle-password="login-password" aria-pressed="false" data-i18n-aria-label="auth.show_password">👁</button>
+              </div>
+            </div>
+            <p class="form__error" role="alert" data-form-error></p>
+            <button type="submit" class="btn btn--primary btn--block" data-i18n="auth.login_button">Увійти</button>
+            <button type="button" class="btn btn--link" data-auth-tab="register" data-i18n="auth.no_account">Немає акаунта? Зареєструйтесь</button>
+          </form>
+        </div>
+
+        <div class="tabs__panel" role="tabpanel" id="panel-register" aria-labelledby="tab-register" hidden>
+          <form class="form" id="form-register" novalidate>
+            <div class="field">
+              <label for="reg-username" data-i18n="auth.username">Ім'я користувача</label>
+              <input id="reg-username" name="username" type="text" autocomplete="username" required minlength="3" maxlength="32" autocapitalize="none" spellcheck="false" aria-describedby="reg-username-hint" data-i18n-placeholder="auth.username_placeholder">
+              <small id="reg-username-hint" class="field__hint" data-i18n="auth.username_hint">3–32 символи: літери, цифри, _ та -</small>
+            </div>
+            <div class="field">
+              <label for="reg-email"><span data-i18n="auth.email">Електронна пошта</span> <span class="muted">(<span data-i18n="common.optional">необов'язково</span>)</span></label>
+              <input id="reg-email" name="email" type="email" autocomplete="email" maxlength="255" data-i18n-placeholder="auth.email_placeholder">
+            </div>
+            <div class="field">
+              <label for="reg-password" data-i18n="auth.password">Пароль</label>
+              <div class="field__with-btn">
+                <input id="reg-password" name="password" type="password" autocomplete="new-password" required minlength="6" maxlength="72" aria-describedby="reg-password-hint">
+                <button type="button" class="btn btn--icon" data-toggle-password="reg-password" aria-pressed="false" data-i18n-aria-label="auth.show_password">👁</button>
+              </div>
+              <small id="reg-password-hint" class="field__hint" data-i18n="auth.password_hint" data-i18n-params='{"min":6}'>Щонайменше 6 символів</small>
+            </div>
+            <div class="field">
+              <label for="reg-password2" data-i18n="auth.password_confirm">Повторіть пароль</label>
+              <input id="reg-password2" name="password2" type="password" autocomplete="new-password" required maxlength="72">
+            </div>
+            <p class="form__error" role="alert" data-form-error></p>
+            <button type="submit" class="btn btn--primary btn--block" data-i18n="auth.register_button">Зареєструватися</button>
+            <button type="button" class="btn btn--link" data-auth-tab="login" data-i18n="auth.have_account">Вже є акаунт? Увійдіть</button>
+          </form>
+        </div>
+
+        <div class="tabs__panel" role="tabpanel" id="panel-guest" aria-labelledby="tab-guest" hidden>
+          <form class="form" id="form-guest" novalidate>
+            <div class="field">
+              <label for="guest-nickname" data-i18n="auth.nickname">Нікнейм</label>
+              <input id="guest-nickname" name="nickname" type="text" autocomplete="nickname" maxlength="24" aria-describedby="guest-hint" data-i18n-placeholder="auth.nickname_placeholder">
+              <small id="guest-hint" class="field__hint" data-i18n="auth.guest_hint">Гостьовий акаунт тимчасовий</small>
+            </div>
+            <p class="form__error" role="alert" data-form-error></p>
+            <button type="submit" class="btn btn--primary btn--block" data-i18n="auth.guest_button">Грати як гість</button>
+          </form>
+        </div>
+      </div>
+    </section>
+
+    <!-- ───────────── Головна ───────────── -->
+    <section class="screen screen--home" data-screen="home" aria-labelledby="home-title" hidden>
+      <div class="home-hero">
+        <h1 id="home-title" class="visually-hidden" data-i18n="home.title">Головна</h1>
+        <p class="home-hero__greeting" id="home-greeting"></p>
+        <p class="muted" data-i18n="home.intro"></p>
+      </div>
+
+      <div class="notice notice--accent" id="rejoin-banner" hidden>
+        <div>
+          <h2 class="notice__title" data-i18n="home.rejoin_title">У вас є незавершена гра</h2>
+          <p id="rejoin-text"></p>
+        </div>
+        <button type="button" class="btn btn--primary" id="btn-rejoin" data-i18n="home.rejoin_button">Повернутися до гри</button>
+      </div>
+
+      <div class="home-grid">
+        <section class="panel" aria-labelledby="create-title">
+          <h2 id="create-title" class="panel__title" data-i18n="home.create_title">Створити лобі</h2>
+          <p class="muted" data-i18n="home.create_desc"></p>
+          <form class="form" id="form-create" novalidate>
+            <div class="field">
+              <label for="create-name" data-i18n="home.create_form.name">Назва лобі</label>
+              <input id="create-name" name="name" type="text" maxlength="64" data-i18n-placeholder="home.create_form.name_placeholder">
+            </div>
+            <div class="field">
+              <label for="create-nickname"><span data-i18n="auth.nickname">Нікнейм</span> <span class="muted">(<span data-i18n="common.optional">необов'язково</span>)</span></label>
+              <input id="create-nickname" name="nickname" type="text" maxlength="32" autocomplete="nickname">
+            </div>
+            <div class="field">
+              <label for="create-max" data-i18n="home.create_form.max_players">Максимум гравців</label>
+              <div class="range-field">
+                <input id="create-max" name="max_players" type="range" min="4" max="16" step="1" value="12" aria-describedby="create-max-hint">
+                <output id="create-max-value" for="create-max" class="range-field__value">12</output>
+              </div>
+              <small id="create-max-hint" class="field__hint" data-i18n="home.create_form.max_players_hint" data-i18n-params='{"min":4,"max":16}'></small>
+            </div>
+            <fieldset class="field choice-group">
+              <legend data-i18n="home.create_form.mode">Режим керування</legend>
+              <label class="choice">
+                <input type="radio" name="mode" value="auto" checked>
+                <span class="choice__body">
+                  <strong data-i18n="home.create_form.mode_auto">Без ведучого</strong>
+                  <small class="muted" data-i18n="home.create_form.mode_auto_desc"></small>
+                </span>
+              </label>
+              <label class="choice">
+                <input type="radio" name="mode" value="host">
+                <span class="choice__body">
+                  <strong data-i18n="home.create_form.mode_host">З ведучим</strong>
+                  <small class="muted" data-i18n="home.create_form.mode_host_desc"></small>
+                </span>
+              </label>
+            </fieldset>
+            <p class="form__error" role="alert" data-form-error></p>
+            <button type="submit" class="btn btn--primary btn--block" data-i18n="home.create_form.submit">Створити лобі</button>
+          </form>
+        </section>
+
+        <section class="panel" aria-labelledby="join-title">
+          <h2 id="join-title" class="panel__title" data-i18n="home.join_title">Приєднатися до лобі</h2>
+          <p class="muted" data-i18n="home.join_desc"></p>
+          <form class="form" id="form-join" novalidate>
+            <div class="field">
+              <label for="join-code" data-i18n="home.code_label">Код лобі</label>
+              <input id="join-code" name="code" class="input--code" type="text" inputmode="text" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="6" pattern="[A-Za-z0-9]{6}" data-i18n-placeholder="home.code_placeholder">
+            </div>
+            <div class="field">
+              <label for="join-nickname"><span data-i18n="auth.nickname">Нікнейм</span> <span class="muted">(<span data-i18n="common.optional">необов'язково</span>)</span></label>
+              <input id="join-nickname" name="nickname" type="text" maxlength="32" autocomplete="nickname">
+            </div>
+            <div class="lobby-preview" id="join-preview" aria-live="polite" hidden></div>
+            <p class="form__error" role="alert" data-form-error></p>
+            <button type="submit" class="btn btn--primary btn--block" data-i18n="home.join_button">Приєднатися</button>
+          </form>
+
+          <div class="rules">
+            <h3 data-i18n="home.rules.title">Коротко про правила</h3>
+            <ol>
+              <li data-i18n="home.rules.step1"></li>
+              <li data-i18n="home.rules.step2"></li>
+              <li data-i18n="home.rules.step3"></li>
+              <li data-i18n="home.rules.step4"></li>
+            </ol>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <!-- ───────────── Кімната лобі ───────────── -->
+    <section class="screen screen--lobby" data-screen="lobby" aria-labelledby="lobby-title" hidden>
+      <div class="lobby-head panel">
+        <div class="lobby-head__info">
+          <h1 id="lobby-title" class="panel__title"></h1>
+          <p class="muted" id="lobby-mode"></p>
+        </div>
+        <div class="code-box">
+          <span class="code-box__label" data-i18n="lobby.code">Код лобі</span>
+          <span class="code-box__code" id="lobby-code" translate="no"></span>
+          <div class="code-box__actions">
+            <button type="button" class="btn btn--sm" id="btn-copy-code" data-i18n="lobby.copy_code">Скопіювати код</button>
+            <button type="button" class="btn btn--sm btn--ghost" id="btn-copy-link" data-i18n="lobby.copy_link">Скопіювати посилання</button>
+          </div>
+          <small class="muted" data-i18n="lobby.share_hint"></small>
+        </div>
+      </div>
+
+      <div class="lobby-grid">
+        <section class="panel" aria-labelledby="lobby-players-title">
+          <div class="panel__head">
+            <h2 id="lobby-players-title" class="panel__title" data-i18n="lobby.players_title">Гравці</h2>
+            <span class="badge" id="lobby-players-count"></span>
+            <span class="badge badge--ok" id="lobby-ready-count"></span>
+          </div>
+          <ul class="seat-list" id="lobby-players" aria-live="polite"></ul>
+
+          <div class="lobby-status" id="lobby-status" role="status" aria-live="polite"></div>
+          <ul class="reasons" id="lobby-reasons"></ul>
+          <p class="muted" id="lobby-host-note" data-i18n="lobby.host_cannot_play" hidden></p>
+
+          <div class="lobby-actions">
+            <button type="button" class="btn btn--primary btn--lg" id="btn-ready" aria-pressed="false"></button>
+            <button type="button" class="btn btn--accent btn--lg" id="btn-start" data-i18n="lobby.start_button" hidden>Почати гру</button>
+            <button type="button" class="btn btn--ghost" id="btn-leave-lobby" data-i18n="lobby.leave_button">Вийти з лобі</button>
+          </div>
+        </section>
+
+        <section class="panel panel--chat" aria-labelledby="lobby-chat-title">
+          <h2 id="lobby-chat-title" class="panel__title" data-i18n="lobby.chat_title">Чат лобі</h2>
+          <div class="chat" data-chat-mount="lobby"></div>
+        </section>
+
+        <section class="panel lobby-settings" aria-labelledby="lobby-settings-title">
+          <details class="settings-block" id="lobby-settings-details" open>
+            <summary class="settings-block__summary" data-i18n-title="lobby.settings_toggle">
+              <h2 id="lobby-settings-title" class="panel__title" data-i18n="lobby.settings_title">Налаштування гри</h2>
+              <span class="badge badge--warn" id="lobby-settings-dirty" data-i18n="lobby.settings_unsaved" hidden></span>
+            </summary>
+            <p class="muted small" id="lobby-settings-hint" role="note"></p>
+            <dl class="settings-list" id="lobby-settings"></dl>
+            <form class="settings-form" id="lobby-settings-form" novalidate hidden></form>
+          </details>
+        </section>
+      </div>
+    </section>
+
+    <!-- ───────────── Ігровий стіл ───────────── -->
+    <section class="screen screen--game" data-screen="game" aria-labelledby="game-title" hidden>
+      <h1 id="game-title" class="visually-hidden" data-i18n="game.title">Гра</h1>
+
+      <div class="phase-bar" id="phase-bar">
+        <div class="phase-bar__info">
+          <span class="phase-bar__round" id="round-label"></span>
+          <span class="phase-badge" id="phase-name" aria-live="polite"></span>
+          <span class="phase-bar__hint" id="phase-hint"></span>
+        </div>
+        <div class="timer" id="timer" role="timer" aria-live="off" data-i18n-title="game.timer_label">
+          <svg class="timer__ring" viewBox="0 0 36 36" aria-hidden="true" focusable="false">
+            <circle class="timer__track" cx="18" cy="18" r="16"></circle>
+            <circle class="timer__progress" id="timer-progress" cx="18" cy="18" r="16" pathLength="100"></circle>
+          </svg>
+          <span class="timer__value" id="timer-value">—</span>
+        </div>
+        <div class="phase-bar__actions">
+          <button type="button" class="btn btn--accent" id="btn-open-vote" data-i18n="game.vote.button" hidden>Голосувати</button>
+          <button type="button" class="btn btn--primary" id="btn-volunteer" data-i18n="game.volunteer.button" hidden>Вийти добровільно</button>
+          <button type="button" class="btn" id="btn-open-cards" aria-haspopup="dialog">
+            <span aria-hidden="true">⏸</span>
+            <span data-i18n="action_cards.pause_button">Пауза — зіграти картку</span>
+            <span class="badge badge--accent" id="cards-count"></span>
+          </button>
+        </div>
+      </div>
+
+      <div class="spectator-banner" id="spectator-banner" role="note" hidden>
+        <strong data-i18n="game.spectator.banner">Ви спостерігач</strong>
+        <span data-i18n="game.spectator.hint"></span>
+      </div>
+
+      <section class="discussion-votes panel" id="discussion-votes" aria-labelledby="discussion-votes-title" hidden>
+        <h2 id="discussion-votes-title" class="panel__title" data-i18n="game.discussion_votes.title">Голосування гравців</h2>
+        <div class="discussion-votes__actions">
+          <div class="discussion-votes__item">
+            <button type="button" class="btn" id="btn-skip-discussion" aria-pressed="false"></button>
+            <p class="muted small" data-i18n="game.discussion_votes.skip_hint"></p>
+          </div>
+          <div class="discussion-votes__item">
+            <button type="button" class="btn" id="btn-extra-reveal" aria-pressed="false"></button>
+            <p class="muted small" id="extra-reveal-hint"></p>
+          </div>
+        </div>
+      </section>
+
+      <section class="host-panel panel" id="host-panel" aria-labelledby="host-panel-title" hidden>
+        <h2 id="host-panel-title" class="panel__title" data-i18n="game.host.panel_title">Панель ведучого</h2>
+        <div class="host-panel__actions">
+          <button type="button" class="btn btn--accent" data-host-action="skip-discussion" data-i18n="game.host.skip_discussion">Перейти до голосування достроково</button>
+          <button type="button" class="btn btn--accent" data-host-action="start-voting" data-i18n="game.host.start_voting">Почати голосування</button>
+          <button type="button" class="btn" data-host-action="next-phase" data-i18n="game.host.next_phase">Наступна фаза</button>
+          <button type="button" class="btn" data-host-action="extend" data-i18n="game.host.extend_timer" data-i18n-params='{"seconds":30}'></button>
+          <button type="button" class="btn" data-host-action="shorten" data-i18n="game.host.shorten_timer" data-i18n-params='{"seconds":30}'></button>
+          <button type="button" class="btn" data-host-action="event" data-i18n="game.host.random_event">Випадкова подія</button>
+          <button type="button" class="btn btn--danger" data-host-action="finish" data-i18n="game.host.finish_game">Завершити гру</button>
+        </div>
+      </section>
+
+      <nav class="game-tabs" aria-label="Розділи гри" data-i18n-aria-label="game.sections_label">
+        <button type="button" class="game-tabs__tab" data-game-tab="players" aria-pressed="true"><span data-i18n="game.players_title">Гравці</span></button>
+        <button type="button" class="game-tabs__tab" data-game-tab="me" aria-pressed="false"><span data-i18n="game.my_character">Мій персонаж</span></button>
+        <button type="button" class="game-tabs__tab" data-game-tab="chat" aria-pressed="false"><span data-i18n="chat.title">Чат</span> <span class="badge badge--accent" id="chat-tab-unread" hidden></span></button>
+      </nav>
+
+      <div class="game-grid" id="game-grid" data-active-tab="players">
+        <div class="game-col game-col--main" data-game-pane="players">
+          <section class="panel disaster" id="disaster-panel" aria-labelledby="disaster-title">
+            <div class="disaster__head">
+              <h2 id="disaster-title" class="panel__title"><span data-i18n="game.disaster_title">Катастрофа</span>: <span id="disaster-name"></span></h2>
+              <span class="badge" id="disaster-category"></span>
+            </div>
+            <p class="disaster__desc" id="disaster-desc"></p>
+            <dl class="facts" id="bunker-facts"></dl>
+            <div id="bunker-event" class="bunker-event" hidden></div>
+            <details class="event-history" id="game-rules">
+              <summary data-i18n="lobby.settings_title">Налаштування гри</summary>
+              <p class="muted small" data-i18n="lobby.settings_hint_game"></p>
+              <dl class="settings-list" id="game-settings"></dl>
+            </details>
+            <details class="event-history" id="event-history" hidden>
+              <summary data-i18n="events.history">Історія подій</summary>
+              <ul id="event-history-list"></ul>
+            </details>
+          </section>
+
+          <section class="panel" aria-labelledby="game-players-title">
+            <div class="panel__head">
+              <h2 id="game-players-title" class="panel__title" data-i18n="game.players_title">Гравці</h2>
+              <span class="badge" id="game-players-active"></span>
+              <span class="badge badge--muted" id="game-spectators-count"></span>
+            </div>
+            <div class="vote-progress" id="vote-progress" hidden></div>
+            <ul class="player-grid" id="game-players"></ul>
+          </section>
+        </div>
+
+        <div class="game-col game-col--side" data-game-pane="me">
+          <section class="panel character" id="my-character-panel" aria-labelledby="my-character-title">
+            <div class="panel__head">
+              <h2 id="my-character-title" class="panel__title" data-i18n="game.my_character">Мій персонаж</h2>
+              <span class="badge" id="my-revealed-count"></span>
+            </div>
+            <p class="muted small" id="reveal-hint" role="status"></p>
+            <ul class="attr-list" id="my-character"></ul>
+          </section>
+
+          <section class="panel" id="my-cards-panel" aria-labelledby="my-cards-title">
+            <h2 id="my-cards-title" class="panel__title" data-i18n="action_cards.my_cards">Мої картки</h2>
+            <ul class="action-cards" id="my-cards"></ul>
+          </section>
+        </div>
+
+        <div class="game-col game-col--chat" data-game-pane="chat">
+          <section class="panel panel--chat" aria-labelledby="game-chat-title">
+            <h2 id="game-chat-title" class="panel__title" data-i18n="chat.title">Чат</h2>
+            <div class="chat" data-chat-mount="game"></div>
+          </section>
+          <button type="button" class="btn btn--ghost btn--block" id="btn-leave-game" data-i18n="game.leave_button">Покинути гру</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ───────────── Фінал ───────────── -->
+    <section class="screen screen--final" data-screen="final" aria-labelledby="final-title" hidden>
+      <div class="panel final-hero">
+        <h1 id="final-title" class="final-hero__title" data-i18n="game.finished.title">Гру завершено</h1>
+        <p class="final-hero__result" id="final-result"></p>
+        <p class="muted" id="final-meta"></p>
+      </div>
+      <div class="final-grid">
+        <section class="panel" aria-labelledby="final-winners-title">
+          <h2 id="final-winners-title" class="panel__title" data-i18n="game.finished.winners_title">У бункері залишилися</h2>
+          <ul class="player-grid player-grid--final" id="final-winners"></ul>
+        </section>
+        <section class="panel" aria-labelledby="final-eliminated-title">
+          <h2 id="final-eliminated-title" class="panel__title" data-i18n="game.finished.eliminated_title">Залишилися зовні</h2>
+          <ul class="player-grid player-grid--final" id="final-eliminated"></ul>
+        </section>
+      </div>
+      <div class="final-actions">
+        <button type="button" class="btn btn--primary btn--lg" id="btn-play-again" data-i18n="game.finished.play_again">Нова гра</button>
+        <button type="button" class="btn btn--ghost btn--lg" id="btn-back-home" data-i18n="game.finished.back_home">На головну</button>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer"><small data-i18n="app.footer">Бункер — гра на виживання для 4–16 гравців</small></footer>
+
+  <div class="overlay-root" id="overlay-root"></div>
+  <div class="toasts" id="toasts" role="region" aria-live="polite" data-i18n-aria-label="a11y.notifications"></div>
+  <div class="visually-hidden" id="sr-announcer" aria-live="assertive" aria-atomic="true"></div>
+
+  <script src="/js/i18n.js"></script>
+  <script src="/socket.io/socket.io.js" defer></script>
+  <script src="/js/api.js" defer></script>
+  <script src="/js/socket.js" defer></script>
+  <script src="/js/game.js" defer></script>
+  <script src="/js/sound.js" defer></script>
+  <script src="/js/ui.js" defer></script>
+  <script src="/js/app.js" defer></script>
+  <script type="module" src="/js/scene3d.js"></script>
+</body>
+</html>

@@ -1,0 +1,74 @@
+/* ==========================================================================
+   Бункер — стилі 3D-фону (js/scene3d.js)
+   Полотно фіксоване під інтерфейсом; панелі стають напівпрозорими лише
+   коли 3D увімкнено (html.scene3d-on), тож без модуля вигляд не змінюється.
+   ========================================================================== */
+
+#scene3d-bg {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.9s ease;
+}
+
+html:not(.scene3d-on) #scene3d-bg { display: none; }
+html.scene3d-on #scene3d-bg.is-ready { opacity: 1; }
+
+html.scene3d-on { background: #07090c; }
+html.scene3d-on body { background-color: transparent; }
+
+/* Панелі пропускають трохи сцени, але текст лишається контрастним (≥ 4.5:1) */
+html.scene3d-on .panel { background: rgba(28, 33, 41, 0.88); }
+html.scene3d-on body.is-spectator .panel { background: rgba(26, 32, 48, 0.88); }
+@supports (background: color-mix(in srgb, red 50%, transparent)) {
+  html.scene3d-on .panel { background: color-mix(in srgb, var(--surface) 88%, transparent); }
+}
+
+/* Голограма катастрофи */
+.scene3d-globe {
+  position: relative;
+  width: clamp(104px, 30%, 168px);
+  aspect-ratio: 1 / 1;
+  margin: 0 auto 0.5rem;
+  border-radius: 50%;
+  overflow: hidden;
+  background: radial-gradient(circle at 50% 50%, rgba(57, 208, 255, 0.10), rgba(57, 208, 255, 0) 68%);
+}
+.scene3d-globe canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.scene3d-globe::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: 50%;
+  background: repeating-linear-gradient(0deg, rgba(57, 208, 255, 0.06) 0 1px, transparent 1px 3px);
+  mix-blend-mode: screen;
+}
+html:not(.scene3d-on) .scene3d-globe { display: none; }
+
+#disaster-panel { display: flow-root; }
+@media (min-width: 480px) {
+  #disaster-panel .scene3d-globe {
+    float: right;
+    margin: 0 0 0.5rem 0.75rem;
+  }
+}
+
+@media (forced-colors: active) {
+  #scene3d-bg,
+  .scene3d-globe { display: none !important; }
+}
+
+@media print {
+  #scene3d-bg,
+  .scene3d-globe { display: none !important; }
+}

@@ -1,0 +1,9 @@
+node_modules
+**/node_modules
+.env
+.git
+frontend/dist
+logs
+*.log
+nginx/ssl
+*.zip

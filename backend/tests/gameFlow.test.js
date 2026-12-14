@@ -1,0 +1,1016 @@
+'use strict';
+
+/**
+ * Інтеграційні тести ігрового процесу (Jest + Supertest) на реальній PostgreSQL (тестова БД).
+ *
+ * Перевіряються:
+ *  1. Авторизація: реєстрація, вхід, гість, JWT-захист маршрутів і ролей.
+ *  2. Захист прихованих характеристик: інші гравці не отримують нерозкритих даних через HTTP.
+ *  3. Блокування карток дій у невідповідній фазі (timing), чужих/використаних/заблокованих карток.
+ *  4. Підрахунок голосів: подвоєння, зміна голосу, скасування, нічия → переголосування → випадковий вибір,
+ *     виключення в режим спостерігача.
+ *  5. Вільний порядок розкриття характеристик і ліміт розкриттів за раунд.
+ *  6. Голосування в обговоренні: достроковий перехід до голосування (ведучим і більшістю гравців),
+ *     додаткове розкриття (не більше 1 разу за раунд).
+ *  7. Місткість бункера: мінімум 2 місця, floor(гравці / 2), узгодженість кількості раундів.
+ *  8. Довідник карток дій GET /api/game/action-cards.
+ *  9. Правила партії від організатора лобі: успадкування, права, валідація, скидання готовності, старт.
+ *
+ * Гра запускається в режимі «з ведучим» з довгими таймерами, тож фази перемикає тест через API ведучого
+ * і результат детермінований (події вимкнено в налаштуваннях лобі).
+ */
+
+const request = require('supertest');
+const { createApp } = require('../src/app');
+const models = require('../src/models');
+const timerService = require('../src/services/game/timerService');
+const { CHARACTER_ATTRIBUTES, ACTION_CARD_TIMINGS } = require('../src/utils/constants');
+const { bunkerCapacity, clampCapacity, MIN_BUNKER_CAPACITY } = require('../src/utils/capacity');
+
+const app = createApp();
+const RUN = `${Date.now().toString(36)}${Math.floor(Math.random() * 1e4).toString(36)}`.slice(-8);
+
+const LOBBY_SETTINGS = {
+  tie_rule: 'revote',
+  max_revotes: 1,
+  events_enabled: false,
+  event_chance_percent: 0,
+  anonymous_voting: false,
+  allow_self_vote: false,
+  action_cards_per_player: 2,
+  discussion_timer_seconds: 1800,
+  reveal_timer_seconds: 300,
+  vote_timer_seconds: 600,
+  result_timer_seconds: 120,
+  event_timer_seconds: 120,
+};
+
+// ───────────────────────── допоміжні функції ─────────────────────────
+
+const auth = (token) => ({ Authorization: `Bearer ${token}` });
+
+async function guest(nickname) {
+  const res = await request(app).post('/api/auth/guest').send({ nickname });
+  expect(res.status).toBe(201);
+  return { token: res.body.data.token, user: res.body.data.user };
+}
+
+async function lobbyState(player, lobbyId) {
+  const res = await request(app).get(`/api/lobby/${lobbyId}`).set(auth(player.token));
+  expect(res.status).toBe(200);
+  return res.body.data.state;
+}
+
+async function myCharacter(player, lobbyId) {
+  const res = await request(app).get(`/api/game/${lobbyId}/my-character`).set(auth(player.token));
+  expect(res.status).toBe(200);
+  return res.body.data;
+}
+
+const post = (player, url, body = {}) => request(app).post(url).set(auth(player.token)).send(body);
+
+/** Підміняє картку гравця на картку з довідника з потрібним effect_type / timing (знімок, як при роздачі). */
+async function giveCard(playerCardId, effectType, { timing, filter = () => true } = {}) {
+  const candidates = await models.ActionCard.findAll({
+    where: { effect_type: effectType, is_active: true, ...(timing ? { timing } : {}) },
+    order: [['id', 'ASC']],
+  });
+  const card = candidates.find((entry) => filter(entry.effect_data || {}));
+  if (!card) throw new Error(`No active action card ${effectType}${timing ? `/${timing}` : ''} in seeds`);
+  await models.PlayerActionCard.update(
+    { action_card_id: card.id, card_snapshot: card.toSnapshot(), is_used: false, used_in_round: null, used_at: null, use_result: null },
+    { where: { id: playerCardId } }
+  );
+  return card;
+}
+
+/** Системні повідомлення чату лобі (ключі content). */
+async function systemKeys(player, lobbyId) {
+  const res = await request(app).get(`/api/game/${lobbyId}/chat?channel=main`).set(auth(player.token));
+  expect(res.status).toBe(200);
+  return res.body.data.messages.filter((m) => m.type === 'system' || m.type === 'event').map((m) => m.content);
+}
+
+const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+/** Підсумок голосів зі стану: { player_id: votes }. */
+const totalsOf = (vote) => Object.fromEntries((vote.results || []).map((r) => [r.player_id, r.votes]));
+
+/** Усі тексти характеристики трьома мовами (для пошуку витоків у JSON). */
+function attributeTexts(value) {
+  if (!value || typeof value !== 'object') return [];
+  return ['name_uk', 'name_en', 'name_de', 'description_uk', 'description_en', 'description_de']
+    .map((field) => value[field])
+    .filter((text) => typeof text === 'string' && text.length >= 4);
+}
+
+// ───────────────────────── 1. авторизація ─────────────────────────
+
+describe('Авторизація', () => {
+  const username = `jest_${RUN}`;
+  const password = 'secret123';
+  let token;
+
+  test('реєстрація повертає JWT і публічного користувача без хешу пароля', async () => {
+    const res = await request(app).post('/api/auth/register').send({ username, password, locale: 'en' });
+    expect(res.status).toBe(201);
+    expect(res.body.success).toBe(true);
+    expect(typeof res.body.data.token).toBe('string');
+    expect(res.body.data.user).toMatchObject({ username, locale: 'en', role: 'player' });
+    expect(res.body.data.user).not.toHaveProperty('password_hash');
+    token = res.body.data.token;
+  });
+
+  test('повторна реєстрація з тим самим ім\'ям (без урахування регістру) — 409', async () => {
+    const res = await request(app).post('/api/auth/register').send({ username: username.toUpperCase(), password });
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('errors.username_taken');
+  });
+
+  test('валідація реєстрації повертає ключі validation.* для кожного поля', async () => {
+    const res = await request(app).post('/api/auth/register').send({ username: 'a', password: '1' });
+    expect(res.status).toBe(422);
+    const fields = res.body.error.details.map((d) => d.field).sort();
+    expect(fields).toEqual(['password', 'username']);
+    res.body.error.details.forEach((d) => expect(d.code).toMatch(/^validation\./));
+  });
+
+  test('вхід з неправильним паролем — 401, з правильним — 200', async () => {
+    const wrong = await request(app).post('/api/auth/login').send({ login: username, password: 'wrong-pass' });
+    expect(wrong.status).toBe(401);
+    expect(wrong.body.error.code).toBe('errors.invalid_credentials');
+
+    const ok = await request(app).post('/api/auth/login').send({ login: username, password });
+    expect(ok.status).toBe(200);
+    expect(ok.body.data.user.username).toBe(username);
+  });
+
+  test('GET /auth/me: без токена 401, з битим токеном 401, з токеном — профіль', async () => {
+    const none = await request(app).get('/api/auth/me');
+    expect(none.status).toBe(401);
+    expect(none.body.error.code).toBe('errors.unauthorized');
+
+    const broken = await request(app).get('/api/auth/me').set(auth('not.a.jwt'));
+    expect(broken.status).toBe(401);
+    expect(broken.body.error.code).toBe('errors.token_invalid');
+
+    const me = await request(app).get('/api/auth/me').set(auth(token));
+    expect(me.status).toBe(200);
+    expect(me.body.data.user.username).toBe(username);
+    expect(me.body.data.user.created_at).toBeTruthy();
+  });
+
+  test('PATCH /auth/me змінює мову лише на uk / en / de', async () => {
+    const ok = await request(app).patch('/api/auth/me').set(auth(token)).send({ locale: 'de' });
+    expect(ok.status).toBe(200);
+    expect(ok.body.data.user.locale).toBe('de');
+
+    const bad = await request(app).patch('/api/auth/me').set(auth(token)).send({ locale: 'fr' });
+    expect(bad.status).toBe(422);
+  });
+
+  test('гостьовий вхід створює гостя; ігрові й адмінські маршрути захищені', async () => {
+    const g = await guest(`Guest${RUN}`.slice(0, 20));
+    expect(g.user.is_guest).toBe(true);
+
+    const game = await request(app).get('/api/game/1/my-character');
+    expect(game.status).toBe(401);
+
+    const admin = await request(app).get('/api/admin/stats').set(auth(g.token));
+    expect(admin.status).toBe(403);
+  });
+});
+
+// ───────────────────────── спільна гра для блоків 2–4 ─────────────────────────
+
+describe('Налаштування партії організатором лобі', () => {
+  let owner;
+  let guests;
+  let lobbyId;
+  let globalSettings;
+  const settingsUrl = () => `/api/lobby/${lobbyId}/settings`;
+  const patch = (player, body) => request(app).patch(settingsUrl()).set(auth(player.token)).send(body);
+
+  beforeAll(async () => {
+    globalSettings = await models.GameSetting.getAllAsMap();
+    owner = await guest(`Org${RUN}`.slice(0, 20));
+    guests = [];
+    for (let i = 0; i < 4; i += 1) guests.push(await guest(`G${i}_${RUN}`.slice(0, 20)));
+    const created = await post(owner, '/api/lobby', { name: `Rules ${RUN}`, max_players: 6, has_host: false });
+    expect(created.status).toBe(201);
+    lobbyId = created.body.data.lobby.id;
+    for (const p of guests) expect((await post(p, `/api/lobby/${lobbyId}/join`)).status).toBe(200);
+  });
+
+  test('нове лобі успадковує глобальні значення адміністратора; редагувати може лише організатор', async () => {
+    const lobby = await models.Lobby.findByPk(lobbyId);
+    const keys = ['discussion_timer_seconds', 'vote_timer_seconds', 'action_cards_per_player', 'min_players',
+      'anonymous_voting', 'allow_self_vote', 'tie_rule', 'events_enabled'];
+    expect(Object.keys(lobby.settings).sort()).toEqual([...keys].sort());
+    keys.forEach((key) => expect(lobby.settings[key]).toEqual(globalSettings[key]));
+
+    const mine = await lobbyState(owner, lobbyId);
+    expect(mine.settings_editor.can_edit).toBe(true);
+    expect(mine.settings_editor.editable_keys.sort()).toEqual([...keys].sort());
+    expect(mine.settings_editor.limits.min_players).toEqual({ type: 'integer', min: 4, max: 6 });
+    expect(mine.settings_editor.limits.discussion_timer_seconds).toEqual({ type: 'integer', min: 30, max: 600 });
+    expect(mine.settings_editor.limits.vote_timer_seconds).toEqual({ type: 'integer', min: 15, max: 180 });
+    expect(mine.settings_editor.limits.tie_rule.options.sort()).toEqual(['random', 'revote']);
+    const theirs = await lobbyState(guests[0], lobbyId);
+    expect(theirs.settings_editor.can_edit).toBe(false);
+    expect(theirs.lobby.settings.discussion_timer_seconds).toBe(globalSettings.discussion_timer_seconds);
+  });
+
+  test('звичайний гравець отримує 403', async () => {
+    const res = await patch(guests[0], { discussionDuration: 120 });
+    expect(res.status).toBe(403);
+    expect(res.body.error.code).toBe('errors.not_owner');
+  });
+
+  test('значення поза межами й неправильних типів відхиляються з помилкою валідації, нічого не застосовується', async () => {
+    const before = (await models.Lobby.findByPk(lobbyId)).settings;
+    const res = await patch(owner, {
+      minPlayers: 3,
+      discussionDuration: 5,
+      actionCardsPerPlayer: 20,
+      votingDuration: 200,
+      tieRule: 'coin_flip',
+      anonymousVoting: 'yes',
+      eventsEnabled: 1,
+      allowSelfVote: true,
+    });
+    expect(res.status).toBe(422);
+    expect(res.body.error.code).toBe('errors.validation');
+    const byField = Object.fromEntries(res.body.error.details.map((d) => [d.field, d]));
+    expect(byField.min_players).toEqual({ field: 'min_players', code: 'validation.setting_range', params: { min: 4, max: 6 } });
+    expect(byField.discussion_timer_seconds.params).toEqual({ min: 30, max: 600 });
+    expect(byField.action_cards_per_player.params).toEqual({ min: 0, max: 5 });
+    expect(byField.vote_timer_seconds.params).toEqual({ min: 15, max: 180 });
+    expect(byField.tie_rule.code).toBe('validation.setting_option');
+    expect(byField.anonymous_voting.code).toBe('validation.setting_boolean');
+    expect(byField.events_enabled.code).toBe('validation.setting_boolean');
+    expect(byField.allow_self_vote).toBeUndefined();
+
+    // Мінімум гравців не може перевищувати місткість лобі (6); дробові числа — теж помилка
+    const tooMany = await patch(owner, { minPlayers: 7 });
+    expect(tooMany.status).toBe(422);
+    const fraction = await patch(owner, { discussion_timer_seconds: 90.5 });
+    expect(fraction.status).toBe(422);
+    const empty = await patch(owner, {});
+    expect(empty.status).toBe(422);
+    expect(empty.body.error.details[0].code).toBe('validation.lobby_settings_empty');
+    const unknown = await patch(owner, { max_revotes: 3 });
+    expect(unknown.status).toBe(422);
+    expect(unknown.body.error.details[0].code).toBe('validation.setting_not_editable');
+
+    expect((await models.Lobby.findByPk(lobbyId)).settings).toEqual(before);
+  });
+
+  test('тайм-аут відключеного гравця організатор перевизначити не може', async () => {
+    const res = await patch(owner, { disconnect_timeout_seconds: 5, discussionDuration: 90 });
+    expect(res.status).toBe(422);
+    expect(res.body.error.details).toEqual([{ field: 'disconnect_timeout_seconds', code: 'validation.setting_admin_only' }]);
+    const alias = await patch(owner, { disconnectTimeout: 5 });
+    expect(alias.status).toBe(422);
+
+    const lobby = await models.Lobby.findByPk(lobbyId);
+    expect(lobby.settings).not.toHaveProperty('disconnect_timeout_seconds');
+    expect(lobby.settings.discussion_timer_seconds).toBe(globalSettings.discussion_timer_seconds);
+    const state = await lobbyState(owner, lobbyId);
+    expect(state.lobby.settings.disconnect_timeout_seconds).toBe(globalSettings.disconnect_timeout_seconds);
+  });
+
+  test('успішне оновлення: нові правила, скинута готовність, системне повідомлення в чаті', async () => {
+    for (const p of guests.slice(0, 2)) expect((await post(p, `/api/lobby/${lobbyId}/ready`, { ready: true })).status).toBe(200);
+    const readyBefore = (await lobbyState(owner, lobbyId)).players.filter((p) => p.is_ready);
+    expect(readyBefore).toHaveLength(2);
+
+    const res = await patch(owner, {
+      discussionDuration: 120,
+      votingDuration: 45,
+      actionCardsPerPlayer: 3,
+      minPlayers: 5,
+      anonymousVoting: true,
+      allowSelfVote: true,
+      tieRule: 'random',
+      eventsEnabled: false,
+    });
+    expect(res.status).toBe(200);
+    expect(res.body.data.lobby.settings).toEqual(expect.objectContaining({
+      discussion_timer_seconds: 120,
+      vote_timer_seconds: 45,
+      action_cards_per_player: 3,
+      min_players: 5,
+      anonymous_voting: true,
+      allow_self_vote: true,
+      tie_rule: 'random',
+      events_enabled: false,
+    }));
+    expect(res.body.data.players.every((p) => p.is_ready === false)).toBe(true);
+    const { messages } = (await request(app).get(`/api/game/${lobbyId}/chat?channel=main`).set(auth(guests[0].token))).body.data;
+    const notice = messages.find((m) => m.content === 'chat.system.lobby_settings_updated');
+    expect(notice).toBeDefined();
+    expect(notice.metadata.params.count).toBe(8);
+
+    // Інший гравець бачить нові правила; формат { settings: {...} } теж підтримується
+    const seen = await lobbyState(guests[3], lobbyId);
+    expect(seen.lobby.settings.min_players).toBe(5);
+    const wrapped = await patch(owner, { settings: { vote_timer_seconds: 50 } });
+    expect(wrapped.status).toBe(200);
+    expect(wrapped.body.data.lobby.settings.vote_timer_seconds).toBe(50);
+  });
+
+  test('старт використовує налаштування лобі; після старту змінювати правила не можна (409)', async () => {
+    // min_players = 5: без п'ятого готового гравця старту немає
+    for (const p of [owner, ...guests.slice(0, 3)]) expect((await post(p, `/api/lobby/${lobbyId}/ready`, { ready: true })).status).toBe(200);
+    const waiting = await lobbyState(owner, lobbyId);
+    expect(waiting.lobby.status).toBe('waiting');
+    expect(waiting.start.reasons.map((r) => r.code)).toContain('errors.not_all_ready');
+
+    expect((await post(guests[3], `/api/lobby/${lobbyId}/ready`, { ready: true })).status).toBe(200);
+    let state = await lobbyState(owner, lobbyId);
+    if (state.lobby.status === 'waiting') {
+      expect((await post(owner, `/api/lobby/${lobbyId}/start`)).status).toBe(200);
+      state = await lobbyState(owner, lobbyId);
+    }
+    expect(state.lobby.status).toBe('playing');
+    expect(state.settings_editor.can_edit).toBe(false);
+
+    const lobby = await models.Lobby.findByPk(lobbyId);
+    expect(lobby.game_state.settings).toEqual(expect.objectContaining({
+      discussion_timer_seconds: 120,
+      vote_timer_seconds: 50,
+      action_cards_per_player: 3,
+      min_players: 5,
+      anonymous_voting: true,
+      allow_self_vote: true,
+      tie_rule: 'random',
+      events_enabled: false,
+      disconnect_timeout_seconds: globalSettings.disconnect_timeout_seconds,
+    }));
+    expect(state.me.action_cards).toHaveLength(3);
+    const left = (new Date(state.lobby.timer_ends_at).getTime() - Date.now()) / 1000;
+    expect(left).toBeGreaterThan(100);
+    expect(left).toBeLessThanOrEqual(121);
+
+    const late = await patch(owner, { discussionDuration: 60 });
+    expect(late.status).toBe(409);
+    expect(late.body.error.code).toBe('errors.game_already_started');
+  });
+});
+
+describe('Місткість бункера', () => {
+  test('мінімум 2 місця і floor(гравці / 2) для 4–16 учасників; раунди узгоджені з умовою завершення', () => {
+    const expected = { 4: 2, 5: 2, 6: 3, 7: 3, 8: 4, 9: 4, 10: 5, 11: 5, 12: 6, 13: 6, 14: 7, 15: 7, 16: 8 };
+    for (let players = 4; players <= 16; players += 1) {
+      const capacity = bunkerCapacity(players);
+      expect({ players, capacity }).toEqual({ players, capacity: expected[players] });
+      expect(capacity).toBeGreaterThanOrEqual(MIN_BUNKER_CAPACITY);
+      expect(models.Disaster.build({}).computeCapacity(players)).toBe(capacity);
+
+      // Одне виключення за раунд: після roundsTotal раундів живих рівно capacity → гра завершена
+      const roundsTotal = players - capacity;
+      expect(roundsTotal).toBeGreaterThanOrEqual(1);
+      let alive = players;
+      for (let round = 1; round <= roundsTotal; round += 1) {
+        expect(alive > capacity).toBe(true); // до останнього раунду гра триває
+        alive -= 1;
+      }
+      expect(alive <= capacity).toBe(true);
+      expect(alive).toBe(capacity);
+    }
+    expect(bunkerCapacity(0)).toBe(2);
+    expect(bunkerCapacity(3)).toBe(2);
+  });
+
+  test('події й картки не опускають місткість нижче 2', async () => {
+    expect(clampCapacity(0)).toBe(2);
+    expect(clampCapacity(-5, { min: 1 })).toBe(2);
+    expect(clampCapacity(9, { max: 4 })).toBe(4);
+
+    const { handlers } = require('../src/services/game/events/handlers');
+    const ctx = (capacity, initial) => ({
+      gs: { bunker_capacity: capacity, initial_player_count: initial },
+      alive: () => [],
+      message: async () => {},
+    });
+    const shrink = ctx(2, 4);
+    expect(await handlers.capacity_change(shrink, { delta: -1, min_capacity: 1 })).toEqual({ capacity: 2 });
+    expect(shrink.gs.bunker_capacity).toBe(2);
+    const big = ctx(5, 10);
+    expect(await handlers.capacity_change(big, { delta: -10, min_capacity: 0 })).toEqual({ capacity: 2 });
+    const grow = ctx(2, 4);
+    expect(await handlers.capacity_change(grow, { delta: 5 })).toEqual({ capacity: 3 });
+
+    const shrinking = await models.BunkerEvent.findAll({ where: { effect_type: 'capacity_change' } });
+    shrinking.forEach((event) => {
+      if (event.effect_data && event.effect_data.min_capacity !== undefined) {
+        expect(event.effect_data.min_capacity).toBeGreaterThanOrEqual(MIN_BUNKER_CAPACITY);
+      }
+    });
+  });
+});
+
+describe('Довідник карток дій (GET /api/game/action-cards)', () => {
+  test('без токена — 401; гість отримує всі активні картки трьома мовами без даних про руки гравців', async () => {
+    const anonymous = await request(app).get('/api/game/action-cards');
+    expect(anonymous.status).toBe(401);
+
+    const viewer = await guest(`Cat${RUN}`.slice(0, 20));
+    const res = await request(app).get('/api/game/action-cards').set(auth(viewer.token));
+    expect(res.status).toBe(200);
+    const { items, timings, total } = res.body.data;
+    const active = await models.ActionCard.count({ where: { is_active: true } });
+    expect(items).toHaveLength(active);
+    expect(total).toBe(active);
+    expect(timings).toEqual([...ACTION_CARD_TIMINGS]);
+
+    const ids = new Set();
+    items.forEach((card) => {
+      ids.add(card.id);
+      expect(card).toEqual(expect.objectContaining({
+        id: expect.any(Number),
+        code: expect.any(String),
+        effect_type: expect.any(String),
+        target: expect.stringMatching(/^(self|other_player|none|all_other_players)$/),
+        requires_second_target: expect.any(Boolean),
+        attribute: expect.stringMatching(/^(none|choice|random|allowed)$/),
+      }));
+      expect(ACTION_CARD_TIMINGS).toContain(card.timing);
+      for (const locale of ['uk', 'en', 'de']) {
+        expect(card.name[locale]).toEqual(expect.any(String));
+        expect(card.name[locale].length).toBeGreaterThan(0);
+        expect(card.description[locale].length).toBeGreaterThan(0);
+      }
+      // Лише загальний довідник: жодних полів, що описують чиюсь руку
+      ['player_id', 'lobby_id', 'is_used', 'used_in_round', 'owner', 'card_snapshot', 'effect_data'].forEach((field) => {
+        expect(card).not.toHaveProperty(field);
+      });
+    });
+    expect(ids.size).toBe(items.length);
+    // Порядок за фазою застосування
+    const order = items.map((card) => ACTION_CARD_TIMINGS.indexOf(card.timing));
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+  });
+});
+
+describe('Режим без ведучого: достроковий перехід до голосування більшістю', () => {
+  let owner;
+  let others;
+  let lobbyId;
+
+  beforeAll(async () => {
+    owner = await guest(`Own${RUN}`.slice(0, 20));
+    others = [];
+    for (let i = 0; i < 4; i += 1) others.push(await guest(`A${i}_${RUN}`.slice(0, 20)));
+    const created = await post(owner, '/api/lobby', { name: `Auto ${RUN}`, max_players: 6, has_host: false });
+    expect(created.status).toBe(201);
+    lobbyId = created.body.data.lobby.id;
+    await models.Lobby.update({
+      settings: { ...LOBBY_SETTINGS, auto_start_when_ready: false, discussion_timer_seconds: 4, vote_timer_seconds: 600 },
+    }, { where: { id: lobbyId } });
+    for (const p of others) expect((await post(p, `/api/lobby/${lobbyId}/join`)).status).toBe(200);
+    for (const p of [owner, ...others]) expect((await post(p, `/api/lobby/${lobbyId}/ready`, { ready: true })).status).toBe(200);
+    const started = await post(owner, `/api/lobby/${lobbyId}/start`);
+    expect(started.status).toBe(200);
+  });
+
+  test('5 гравців без ведучого → 2 місця, 3 раунди; лічильник скіпу X/3', async () => {
+    const state = await lobbyState(owner, lobbyId);
+    expect(state.lobby.phase).toBe('discussion');
+    expect(state.game.bunker_capacity).toBe(2);
+    expect(state.lobby.total_rounds).toBe(3);
+    expect(state.game.discussion_votes).toEqual(expect.objectContaining({ open: true, eligible: 5, needed: 3 }));
+
+    const first = await post(owner, `/api/game/${lobbyId}/skip-discussion`);
+    expect(first.body.data).toEqual(expect.objectContaining({ voted: true, skipped: false }));
+    // Повторне натискання знімає голос, третє — повертає
+    expect((await post(owner, `/api/game/${lobbyId}/skip-discussion`)).body.data.voted).toBe(false);
+    expect((await post(owner, `/api/game/${lobbyId}/skip-discussion`)).body.data.voted).toBe(true);
+    expect((await post(others[0], `/api/game/${lobbyId}/skip-discussion`, { vote: true })).body.data.skipped).toBe(false);
+
+    const counted = await lobbyState(others[1], lobbyId);
+    expect(counted.game.discussion_votes.skip).toEqual({ votes: 2, needed: 3, voted: false });
+    expect(counted.lobby.phase).toBe('discussion');
+  });
+
+  test('вибуття гравців перераховує поріг: 2 голоси з 3 живих — більшість → голосування, старий таймер не спрацьовує', async () => {
+    // Вихід одного гравця: 4 живі, поріг лишається 3
+    expect((await post(others[3], `/api/lobby/${lobbyId}/leave`)).status).toBe(200);
+    await sleep(150);
+    let state = await lobbyState(owner, lobbyId);
+    expect(state.lobby.phase).toBe('discussion');
+    expect(state.game.discussion_votes).toEqual(expect.objectContaining({ eligible: 4, needed: 3 }));
+    expect(state.game.discussion_votes.skip.votes).toBe(2);
+
+    // Ще один: 3 живі, поріг 2 → наявних 2 голосів достатньо
+    expect((await post(others[2], `/api/lobby/${lobbyId}/leave`)).status).toBe(200);
+    let voting = null;
+    for (let i = 0; i < 20 && !voting; i += 1) {
+      await sleep(100);
+      state = await lobbyState(owner, lobbyId);
+      if (state.lobby.phase === 'voting') voting = state;
+    }
+    expect(voting).not.toBeNull();
+    expect(voting.lobby.current_round).toBe(1);
+    const votingEndsAt = voting.lobby.timer_ends_at;
+    expect(await systemKeys(owner, lobbyId)).toContain('chat.system.discussion_skipped');
+    // Обов'язкове розкриття раунду виконано автоматично
+    voting.players.filter((p) => ['active', 'disconnected'].includes(p.status)).forEach((p) => expect(p.revealed_attributes.length).toBeGreaterThanOrEqual(1));
+
+    // Таймер обговорення (4 с) минув — повторного переходу фази немає
+    await sleep(4500);
+    const later = await lobbyState(owner, lobbyId);
+    expect(later.lobby.phase).toBe('voting');
+    expect(later.lobby.current_round).toBe(1);
+    expect(later.lobby.timer_ends_at).toBe(votingEndsAt);
+    expect(later.game.discussion_votes.skip.votes).toBe(0);
+  }, 15000);
+});
+
+describe('Ігровий процес (режим з ведучим)', () => {
+  let host;
+  let players; // P0..P3
+  let lobbyId;
+  const pid = {};
+
+  beforeAll(async () => {
+    host = await guest(`Host${RUN}`.slice(0, 20));
+    players = [];
+    for (let i = 0; i < 4; i += 1) players.push(await guest(`P${i}_${RUN}`.slice(0, 20)));
+
+    const created = await post(host, '/api/lobby', { name: `Jest ${RUN}`, max_players: 6, has_host: true });
+    expect(created.status).toBe(201);
+    lobbyId = created.body.data.lobby.id;
+    await models.Lobby.update({ settings: LOBBY_SETTINGS }, { where: { id: lobbyId } });
+
+    for (const p of players) {
+      const joined = await post(p, `/api/lobby/${lobbyId}/join`);
+      expect(joined.status).toBe(200);
+    }
+    // До готовності всіх старт заборонено
+    const early = await post(host, `/api/lobby/${lobbyId}/start`);
+    expect(early.status).toBe(409);
+
+    for (const p of players) {
+      const ready = await post(p, `/api/lobby/${lobbyId}/ready`, { ready: true });
+      expect(ready.status).toBe(200);
+    }
+    const started = await post(host, `/api/lobby/${lobbyId}/start`);
+    expect(started.status).toBe(200);
+
+    for (const [i, p] of players.entries()) {
+      p.character = await myCharacter(p, lobbyId);
+      pid[i] = p.character.player_id;
+    }
+  });
+
+  afterAll(async () => {
+    timerService.clearAll();
+    await models.sequelize.close();
+  });
+
+  test('місткість бункера: 4 учасники (ведучий не рахується) → 2 місця, 2 раунди', async () => {
+    const lobby = await models.Lobby.findByPk(lobbyId);
+    expect(lobby.game_state.bunker_capacity).toBe(2);
+    expect(lobby.game_state.bunker_capacity).toBeGreaterThanOrEqual(MIN_BUNKER_CAPACITY);
+    expect(lobby.total_rounds).toBe(2);
+    const state = await lobbyState(players[0], lobbyId);
+    expect(state.game.bunker_capacity).toBe(2);
+  });
+
+  // ───────────── 2. приховані характеристики ─────────────
+
+  describe('Захист прихованих характеристик', () => {
+    test('кожен гравець отримав повного тримовного персонажа і 2 картки дій', async () => {
+      for (const p of players) {
+        const { character, action_cards: cards } = p.character;
+        expect(Object.keys(character).sort()).toEqual([...CHARACTER_ATTRIBUTES].sort());
+        for (const attribute of CHARACTER_ATTRIBUTES) {
+          expect(character[attribute]).toEqual(expect.objectContaining({
+            name_uk: expect.any(String), name_en: expect.any(String), name_de: expect.any(String),
+          }));
+        }
+        expect(typeof character.biology.age).toBe('number');
+        expect(cards).toHaveLength(2);
+      }
+    });
+
+    test('ведучий не має персонажа і, як і гравці, не бачить чужих характеристик', async () => {
+      const hostCharacter = await myCharacter(host, lobbyId);
+      expect(hostCharacter.character).toEqual({});
+
+      const state = await lobbyState(host, lobbyId);
+      const participants = state.players.filter((p) => !p.is_host);
+      expect(participants).toHaveLength(4);
+      participants.forEach((p) => {
+        expect(p.revealed).toEqual({});
+        expect(p.revealed_attributes).toEqual([]);
+      });
+    });
+
+    test('у стані лобі жодного іншого гравця немає нерозкритих даних (повний пошук по JSON)', async () => {
+      for (const viewer of players) {
+        const state = await lobbyState(viewer, lobbyId);
+        const json = JSON.stringify(state);
+        const ownTexts = new Set(CHARACTER_ATTRIBUTES.flatMap((a) => attributeTexts(viewer.character.character[a])));
+        // Публічні дані: назви навичок, потрібних для катастрофи, можуть збігатися з чиєюсь навичкою
+        (state.game.disaster.required_skills || []).forEach((skill) => attributeTexts(skill).forEach((t) => ownTexts.add(t)));
+        // …а назва власної картки дії — з назвою чужої професії (наприклад, «Охоронець»)
+        state.me.action_cards.forEach((card) => attributeTexts(card.card).forEach((t) => ownTexts.add(t)));
+
+        expect(state.me.character).toEqual(viewer.character.character);
+        state.players.filter((p) => p.id !== viewer.character.player_id).forEach((p) => expect(p.revealed).toEqual({}));
+
+        for (const other of players.filter((p) => p !== viewer)) {
+          for (const attribute of CHARACTER_ATTRIBUTES) {
+            for (const text of attributeTexts(other.character.character[attribute])) {
+              if (ownTexts.has(text)) continue; // збіг із власною карткою — не витік
+              expect({ viewer: viewer.user.username, attribute, text, leaked: json.includes(JSON.stringify(text)) })
+                .toEqual({ viewer: viewer.user.username, attribute, text, leaked: false });
+            }
+          }
+        }
+        // Подія бункера прихована до спрацювання
+        expect(state.game).not.toHaveProperty('bunker_event');
+      }
+    });
+
+    test('розкриття: вільний порядок (будь-яка закрита характеристика), але не більше ліміту за раунд', async () => {
+      const before = await lobbyState(players[0], lobbyId);
+      expect(before.me.can_reveal).toBe(true);
+      expect(before.me.reveal_limit).toBe(1);
+      expect(before.me.reveals_this_round).toBe(0);
+      expect([...before.me.hidden_attributes].sort()).toEqual([...CHARACTER_ATTRIBUTES].sort());
+
+      const invalid = await post(players[1], `/api/game/${lobbyId}/reveal`, { attribute: 'password' });
+      expect(invalid.status).toBe(422);
+
+      // Професія більше не обов'язкова першою: P0 відкриває хобі, P1 — фобію
+      const ok = await post(players[0], `/api/game/${lobbyId}/reveal`, { attribute: 'hobby' });
+      expect(ok.status).toBe(200);
+      expect(ok.body.data).toEqual(expect.objectContaining({ attribute: 'hobby', reveals_this_round: 1, reveal_limit: 1 }));
+      const any = await post(players[1], `/api/game/${lobbyId}/reveal`, { attribute: 'phobia' });
+      expect(any.status).toBe(200);
+
+      const second = await post(players[0], `/api/game/${lobbyId}/reveal`, { attribute: 'profession' });
+      expect(second.status).toBe(409);
+      expect(second.body.error.code).toBe('errors.reveal_limit');
+      expect(second.body.error.details).toEqual(expect.objectContaining({ limit: 1 }));
+
+      const after = await lobbyState(players[0], lobbyId);
+      expect(after.me.can_reveal).toBe(false);
+      expect(after.me.reveals_this_round).toBe(1);
+      expect(after.me.hidden_attributes).not.toContain('hobby');
+      expect(after.me.hidden_attributes).toHaveLength(7);
+
+      const hostReveal = await post(host, `/api/game/${lobbyId}/reveal`, {});
+      expect(hostReveal.status).toBe(403);
+    });
+
+    test('після розкриття інші бачать рівно відкриту характеристику, решта лишається прихованою', async () => {
+      const state = await lobbyState(players[1], lobbyId);
+      const p0 = state.players.find((p) => p.id === pid[0]);
+      expect(p0.revealed_attributes).toEqual(['hobby']);
+      expect(Object.keys(p0.revealed)).toEqual(['hobby']);
+      expect(p0.revealed.hobby.name_uk).toBe(players[0].character.character.hobby.name_uk);
+      expect(p0.revealed.hobby.name_de).toBe(players[0].character.character.hobby.name_de);
+
+      const json = JSON.stringify(state);
+      for (const attribute of CHARACTER_ATTRIBUTES.filter((a) => a !== 'hobby')) {
+        const text = players[0].character.character[attribute].name_en;
+        const ownTexts = [
+          ...CHARACTER_ATTRIBUTES.map((a) => players[1].character.character[a].name_en),
+          ...state.me.action_cards.map((card) => card.card.name_en),
+          ...(state.game.disaster.required_skills || []).map((skill) => skill.name_en),
+        ];
+        if (!ownTexts.includes(text)) expect(json.includes(JSON.stringify(text))).toBe(false);
+      }
+    });
+
+    test('чужий користувач не отримує даних гри', async () => {
+      const stranger = await guest(`Str${RUN}`.slice(0, 20));
+      const res = await request(app).get(`/api/game/${lobbyId}/my-character`).set(auth(stranger.token));
+      expect([403, 404]).toContain(res.status);
+      const lobby = await request(app).get(`/api/lobby/${lobbyId}`).set(auth(stranger.token));
+      expect(lobby.status).toBe(200);
+      expect(lobby.body.data.member).toBe(false);
+      expect(lobby.body.data.state).toBeUndefined();
+    });
+  });
+
+  // ───────────── 2a. голосування за додаткове розкриття ─────────────
+
+  describe('Голосування за додаткове відкриття характеристики (раз за раунд)', () => {
+    const extraUrl = () => `/api/game/${lobbyId}/extra-reveal`;
+
+    test('голос перемикається, ведучий не голосує, лічильник X/Y видно в lobby:state', async () => {
+      const on = await post(players[0], extraUrl());
+      expect(on.status).toBe(200);
+      expect(on.body.data.voted).toBe(true);
+      const off = await post(players[0], extraUrl());
+      expect(off.body.data.voted).toBe(false);
+      const explicit = await post(players[0], extraUrl(), { vote: true });
+      expect(explicit.body.data.voted).toBe(true);
+      const bad = await post(players[0], extraUrl(), { vote: 'yes' });
+      expect(bad.status).toBe(422);
+
+      const byHost = await post(host, extraUrl());
+      expect(byHost.status).toBe(403);
+      expect(byHost.body.error.code).toBe('errors.spectator_forbidden');
+
+      expect((await post(players[1], extraUrl(), { vote: true })).status).toBe(200);
+      const state = await lobbyState(players[1], lobbyId);
+      // 4 живі гравці → більшість floor(4 / 2) + 1 = 3
+      expect(state.game.discussion_votes).toEqual(expect.objectContaining({ open: true, eligible: 4, needed: 3 }));
+      expect(state.game.discussion_votes.extra_reveal).toEqual({ votes: 2, needed: 3, voted: true, used: false });
+      expect(state.game.extra_reveal_used_this_round).toBe(false);
+      expect(state.me.reveal_limit).toBe(1);
+    });
+
+    test('більшість «за» → ліміт 2 для всіх живих, 3-тє розкриття відхилено, повторне голосування в раунді заборонено', async () => {
+      const third = await post(players[3], extraUrl(), { vote: true });
+      expect(third.status).toBe(200);
+      expect(third.body.data.extra_reveal_used).toBe(true);
+      expect(third.body.data.reveal_limit).toBe(2);
+      expect(third.body.data.phase).toBe('discussion');
+      expect(third.body.data.votes.extra_reveal).toEqual(expect.objectContaining({ votes: 0, used: true }));
+
+      const state = await lobbyState(players[0], lobbyId);
+      expect(state.game.extra_reveal_used_this_round).toBe(true);
+      expect(state.game.discussion_votes.extra_reveal.used).toBe(true);
+      expect(state.me.reveal_limit).toBe(2);
+      expect(state.me.can_reveal).toBe(true);
+
+      const secondReveal = await post(players[0], `/api/game/${lobbyId}/reveal`, { attribute: 'trait' });
+      expect(secondReveal.status).toBe(200);
+      expect(secondReveal.body.data).toEqual(expect.objectContaining({ reveals_this_round: 2, reveal_limit: 2 }));
+      const thirdReveal = await post(players[0], `/api/game/${lobbyId}/reveal`, { attribute: 'skill' });
+      expect(thirdReveal.status).toBe(409);
+      expect(thirdReveal.body.error.code).toBe('errors.reveal_limit');
+      expect(thirdReveal.body.error.details).toEqual(expect.objectContaining({ limit: 2 }));
+
+      const again = await post(players[2], extraUrl(), { vote: true });
+      expect(again.status).toBe(409);
+      expect(again.body.error.code).toBe('errors.extra_reveal_used');
+
+      expect(await systemKeys(players[1], lobbyId)).toContain('chat.system.extra_reveal_activated');
+    });
+  });
+
+  // ───────────── 3. картки дій і фази ─────────────
+
+  describe('Картки дій: перевірка фази, власника, одноразовості, блокування', () => {
+    let doubleVoteCardId;
+    let cancelVoteCardId;
+
+    beforeAll(async () => {
+      [doubleVoteCardId, cancelVoteCardId] = players[0].character.action_cards.map((c) => c.id);
+      await giveCard(doubleVoteCardId, 'double_vote', { timing: 'during_vote' });
+      await giveCard(cancelVoteCardId, 'cancel_vote', { timing: 'during_vote' });
+      await giveCard(players[1].character.action_cards[0].id, 'revote', { timing: 'after_vote' });
+      // Блокування конкретного гравця (не scope: all_other_players), у будь-якій фазі до голосування
+      await giveCard(players[2].character.action_cards[0].id, 'block_action_card', {
+        filter: (data) => data.scope !== 'all_other_players',
+      });
+      await giveCard(players[3].character.action_cards[0].id, 'immunity_once', { timing: 'before_vote' });
+    });
+
+    test('картка «під час голосування» в обговоренні — 409 card_wrong_timing, картка лишається невикористаною', async () => {
+      const state = await lobbyState(players[0], lobbyId);
+      expect(state.lobby.phase).toBe('discussion');
+      const card = state.me.action_cards.find((c) => c.id === doubleVoteCardId);
+      expect(card.usable_now).toBe(false);
+
+      const res = await post(players[0], `/api/game/${lobbyId}/action-card/${doubleVoteCardId}`);
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe('errors.card_wrong_timing');
+      expect(res.body.error.details.timing).toEqual({ key: 'action_cards.timings.during_vote' });
+
+      const row = await models.PlayerActionCard.findByPk(doubleVoteCardId);
+      expect(row.is_used).toBe(false);
+    });
+
+    test('картка «після голосування» до голосування — 409 card_wrong_timing', async () => {
+      const cardId = players[1].character.action_cards[0].id;
+      const res = await post(players[1], `/api/game/${lobbyId}/action-card/${cardId}`);
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe('errors.card_wrong_timing');
+      expect(res.body.error.details.timing.key).toBe('action_cards.timings.after_vote');
+    });
+
+    test('чужу картку зіграти не можна (403), неіснуючу — 404, ведучий карток не грає', async () => {
+      const foreign = await post(players[1], `/api/game/${lobbyId}/action-card/${doubleVoteCardId}`);
+      expect(foreign.status).toBe(403);
+      expect(foreign.body.error.code).toBe('errors.card_not_owned');
+
+      const missing = await post(players[1], `/api/game/${lobbyId}/action-card/99999999`);
+      expect(missing.status).toBe(404);
+
+      const byHost = await post(host, `/api/game/${lobbyId}/action-card/${doubleVoteCardId}`);
+      expect(byHost.status).toBe(403);
+    });
+
+    test('заблокований гравець не може грати картки (409 card_blocked)', async () => {
+      const blockCardId = players[2].character.action_cards[0].id;
+      const blocked = await post(players[2], `/api/game/${lobbyId}/action-card/${blockCardId}`, { targetId: pid[3] });
+      expect(blocked.status).toBe(200);
+
+      const immunityCardId = players[3].character.action_cards[0].id;
+      const res = await post(players[3], `/api/game/${lobbyId}/action-card/${immunityCardId}`);
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe('errors.card_blocked');
+
+      const state = await lobbyState(players[3], lobbyId);
+      expect(state.me.blocked).toBe(true);
+      expect(state.me.action_cards.every((c) => !c.usable_now)).toBe(true);
+    });
+
+    test('гравець не може перемикати фази — це право ведучого', async () => {
+      const res = await post(players[0], `/api/game/${lobbyId}/start-voting`);
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe('errors.not_host');
+    });
+
+    // ───────────── 4. підрахунок голосів ─────────────
+
+    describe('Підрахунок голосів', () => {
+      test('раунд 1: подвоєний голос і зміна голосу враховуються, виключено лідера', async () => {
+        const started = await post(host, `/api/game/${lobbyId}/start-voting`);
+        expect(started.status).toBe(200);
+        expect(started.body.data.phase).toBe('voting');
+
+        // Тепер картка «під час голосування» доступна
+        const state = await lobbyState(players[0], lobbyId);
+        expect(state.me.action_cards.find((c) => c.id === doubleVoteCardId).usable_now).toBe(true);
+
+        const doubled = await post(players[0], `/api/game/${lobbyId}/action-card/${doubleVoteCardId}`);
+        expect(doubled.status).toBe(200);
+        const again = await post(players[0], `/api/game/${lobbyId}/action-card/${doubleVoteCardId}`);
+        expect(again.status).toBe(409);
+        expect(again.body.error.code).toBe('errors.card_already_used');
+
+        const self = await post(players[1], `/api/game/${lobbyId}/vote`, { targetId: pid[1] });
+        expect(self.status).toBe(409);
+        expect(self.body.error.code).toBe('errors.self_vote_forbidden');
+        const byHost = await post(host, `/api/game/${lobbyId}/vote`, { targetId: pid[1] });
+        expect(byHost.status).toBe(403);
+        const ghost = await post(players[1], `/api/game/${lobbyId}/vote`, { targetId: 99999999 });
+        expect(ghost.status).toBe(404);
+
+        // P0 (×2) → P2; P1 → P2, потім змінює на P3; P2 → P3; P3 → P2
+        expect((await post(players[0], `/api/game/${lobbyId}/vote`, { targetId: pid[2] })).status).toBe(200);
+        expect((await post(players[1], `/api/game/${lobbyId}/vote`, { targetId: pid[2] })).status).toBe(200);
+        const changed = await post(players[1], `/api/game/${lobbyId}/vote`, { targetId: pid[3] });
+        expect(changed.status).toBe(200);
+        expect((await post(players[2], `/api/game/${lobbyId}/vote`, { targetId: pid[3] })).status).toBe(200);
+        expect((await post(players[3], `/api/game/${lobbyId}/vote`, { targetId: pid[2] })).status).toBe(200);
+
+        const votes = await request(app).get(`/api/game/${lobbyId}/votes`).set(auth(players[1].token));
+        expect(votes.status).toBe(200);
+        expect(votes.body.data.my_target_id).toBe(pid[3]);
+
+        const closed = await post(host, `/api/game/${lobbyId}/next-phase`);
+        expect(closed.body.data.phase).toBe('result');
+
+        const result = await lobbyState(players[0], lobbyId);
+        const { verdict } = result.vote;
+        const totals = totalsOf(result.vote);
+        expect(totals[pid[2]]).toBe(3); // 2 (подвоєний) + 1
+        expect(totals[pid[3]]).toBe(2);
+        expect(totals[pid[0]]).toBe(0);
+        expect(result.vote.results[0]).toEqual({ player_id: pid[2], votes: 3 });
+        expect(verdict.eliminate).toEqual([pid[2]]);
+        expect(verdict.tie).toBeFalsy();
+      });
+
+      test('після фази результату виключений стає спостерігачем: усі його характеристики відкриті, голосувати не може', async () => {
+        const next = await post(host, `/api/game/${lobbyId}/next-phase`);
+        expect(next.status).toBe(200);
+        expect(next.body.data.phase).toBe('discussion');
+
+        const state = await lobbyState(players[0], lobbyId);
+        expect(state.lobby.current_round ?? state.game.round).toBe(2);
+        const out = state.players.find((p) => p.id === pid[2]);
+        expect(out.status).toBe('eliminated');
+        expect(out.eliminated_in_round).toBe(1);
+        expect(out.revealed_attributes.sort()).toEqual([...CHARACTER_ATTRIBUTES].sort());
+        expect(out.revealed.health.name_en).toBe(players[2].character.character.health.name_en);
+
+        const reveal = await post(players[2], `/api/game/${lobbyId}/reveal`, {});
+        expect(reveal.status).toBe(403);
+
+        // Чат спостерігачів: вибулий пише туди, живий гравець його не читає
+        const spectatorMsg = await post(players[2], `/api/game/${lobbyId}/chat`, { content: 'hello from outside', channel: 'spectators' });
+        expect(spectatorMsg.status).toBe(200);
+        const mainMsg = await post(players[2], `/api/game/${lobbyId}/chat`, { content: 'hi', channel: 'main' });
+        expect(mainMsg.status).toBe(403);
+        const aliveRead = await request(app).get(`/api/game/${lobbyId}/chat?channel=spectators`).set(auth(players[0].token));
+        expect(aliveRead.status).toBe(403);
+      });
+
+      test('новий раунд: голоси обговорення й додаткове розкриття скинуто, ліміт знову 1', async () => {
+        const state = await lobbyState(players[0], lobbyId);
+        expect(state.lobby.phase).toBe('discussion');
+        // 3 живі гравці → більшість 2
+        expect(state.game.discussion_votes).toEqual(expect.objectContaining({ open: true, eligible: 3, needed: 2 }));
+        expect(state.game.discussion_votes.skip.votes).toBe(0);
+        expect(state.game.discussion_votes.extra_reveal).toEqual({ votes: 0, needed: 2, voted: false, used: false });
+        expect(state.game.extra_reveal_used_this_round).toBe(false);
+        expect(state.me.reveal_limit).toBe(1);
+        expect(state.me.reveals_this_round).toBe(0);
+      });
+
+      test('ведучий достроково переходить до голосування; гравець голосує за скіп лише в обговоренні', async () => {
+        const vote = await post(players[0], `/api/game/${lobbyId}/skip-discussion`, { vote: true });
+        expect(vote.status).toBe(200);
+        expect(vote.body.data).toEqual(expect.objectContaining({ voted: true, skipped: false, phase: 'discussion' }));
+        const counted = await lobbyState(players[1], lobbyId);
+        expect(counted.game.discussion_votes.skip).toEqual({ votes: 1, needed: 2, voted: false });
+
+        const skipped = await post(host, `/api/game/${lobbyId}/skip-discussion`);
+        expect(skipped.status).toBe(200);
+        expect(skipped.body.data).toEqual({ skipped: true, phase: 'voting' });
+
+        const state = await lobbyState(players[1], lobbyId);
+        expect(state.lobby.phase).toBe('voting');
+        // Голоси за скіп скинуто при зміні фази
+        expect(state.game.discussion_votes.open).toBe(false);
+        expect(state.game.discussion_votes.skip.votes).toBe(0);
+        expect(await systemKeys(players[1], lobbyId)).toContain('chat.system.host_skipped_discussion');
+
+        const late = await post(players[1], `/api/game/${lobbyId}/skip-discussion`, { vote: true });
+        expect(late.status).toBe(409);
+        expect(late.body.error.code).toBe('errors.wrong_phase');
+        const hostLate = await post(host, `/api/game/${lobbyId}/skip-discussion`);
+        expect(hostLate.status).toBe(409);
+      });
+
+      test('раунд 2: скасований голос не рахується → нічия → переголосування → випадковий вибір серед лідерів', async () => {
+
+        const cancel = await post(players[0], `/api/game/${lobbyId}/action-card/${cancelVoteCardId}`, { targetId: pid[3] });
+        expect(cancel.status).toBe(200);
+
+        const eliminatedVote = await post(players[2], `/api/game/${lobbyId}/vote`, { targetId: pid[0] });
+        expect(eliminatedVote.status).toBe(403);
+        expect(eliminatedVote.body.error.code).toBe('errors.player_not_active');
+        const voteForOut = await post(players[0], `/api/game/${lobbyId}/vote`, { targetId: pid[2] });
+        expect(voteForOut.status).toBe(409);
+        expect(voteForOut.body.error.code).toBe('errors.target_not_active');
+
+        // P0 → P1, P1 → P0, P3 → P1 (голос P3 скасовано) ⇒ 1 : 1
+        await post(players[0], `/api/game/${lobbyId}/vote`, { targetId: pid[1] });
+        await post(players[1], `/api/game/${lobbyId}/vote`, { targetId: pid[0] });
+        await post(players[3], `/api/game/${lobbyId}/vote`, { targetId: pid[1] });
+
+        const afterTie = await post(host, `/api/game/${lobbyId}/next-phase`);
+        expect(afterTie.body.data.phase).toBe('voting');
+        const revoteState = await lobbyState(players[3], lobbyId);
+        expect(revoteState.vote.is_revote).toBe(true);
+        expect([...revoteState.vote.candidates].sort()).toEqual([pid[0], pid[1]].sort());
+
+        // Голос лише за кандидатів
+        const outsider = await post(players[0], `/api/game/${lobbyId}/vote`, { targetId: pid[3] });
+        expect(outsider.status).toBe(409);
+        expect(outsider.body.error.code).toBe('errors.vote_not_allowed');
+
+        // Ефекти карток зберігаються: знову 1 : 1, ліміт переголосувань (1) вичерпано → random
+        await post(players[0], `/api/game/${lobbyId}/vote`, { targetId: pid[1] });
+        await post(players[1], `/api/game/${lobbyId}/vote`, { targetId: pid[0] });
+        await post(players[3], `/api/game/${lobbyId}/vote`, { targetId: pid[1] });
+
+        const closed = await post(host, `/api/game/${lobbyId}/next-phase`);
+        expect(closed.body.data.phase).toBe('result');
+        const { vote } = await lobbyState(players[1], lobbyId);
+        const { verdict } = vote;
+        const totals = totalsOf(vote);
+        expect(totals[pid[0]]).toBe(1);
+        expect(totals[pid[1]]).toBe(1);
+        expect(totals[pid[3]]).toBe(0);
+        expect(verdict.tie).toBe(true);
+        expect(verdict.eliminate).toHaveLength(1);
+        expect([pid[0], pid[1]]).toContain(verdict.eliminate[0]);
+      });
+
+      test('живих стало стільки, скільки місць (2): гра завершується, живі — переможці, відкрито всіх персонажів', async () => {
+        const next = await post(host, `/api/game/${lobbyId}/next-phase`);
+        expect(next.status).toBe(200);
+        expect(next.body.data.phase).toBe('finished');
+        const finish = await post(host, `/api/game/${lobbyId}/finish`);
+        expect(finish.status).toBe(409);
+
+        const state = await lobbyState(players[3], lobbyId);
+        expect(state.lobby.status).toBe('finished');
+        expect(state.game.finish_reason).toBe('completed');
+        const alive = state.players.filter((p) => !p.is_host && p.status !== 'eliminated').map((p) => p.id).sort();
+        expect([...state.game.winners].sort()).toEqual(alive);
+        expect(alive).toHaveLength(2);
+        state.players.filter((p) => !p.is_host).forEach((p) => expect(p.revealed_attributes).toHaveLength(8));
+
+        const lateVote = await post(players[3], `/api/game/${lobbyId}/vote`, { targetId: pid[0] });
+        expect(lateVote.status).toBe(409);
+        expect(lateVote.body.error.code).toBe('errors.lobby_finished');
+      });
+    });
+  });
+});

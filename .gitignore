@@ -1,0 +1,9 @@
+node_modules/
+.env
+frontend/dist/
+logs/
+*.log
+nginx/ssl/*.pem
+nginx/ssl/*.key
+nginx/ssl/*.crt
+.DS_Store
