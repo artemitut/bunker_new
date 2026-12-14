@@ -372,6 +372,20 @@
       });
     },
 
+    /** Голос за паузу або продовження гри (режим без ведучого). */
+    pauseVote() {
+      const lobby = store.lobby();
+      if (!lobby) return false;
+      return attempt(async () => {
+        // action — за що саме натиснуто кнопку: якщо стан паузи тим часом змінився, голос не переноситься
+        const action = store.pauseVotes().action;
+        const result = await call('game:pause-vote', { action }, () => api.game.pauseVote(lobby.id, undefined, action));
+        if (result && !result.changed && !result.stale && typeof result.voted === 'boolean') {
+          ui.toast({ type: 'info', key: result.voted ? 'game.discussion_votes.vote_saved' : 'game.discussion_votes.vote_removed', timeout: 2000 });
+        }
+      });
+    },
+
     /** Довідник карток дій (кешується на сесію сторінки). */
     async actionCardCatalog() {
       if (!catalogCache) catalogCache = api.game.actionCards().catch((err) => { catalogCache = null; throw err; });
@@ -455,6 +469,11 @@
       if (['discussion', 'reveal'].includes(phase) && store.isActivePlayer() && !store.revealedThisRound() && store.nextReveal()) {
         ui.toast({ type: 'info', key: 'toast.your_turn_reveal' });
       }
+    });
+
+    store.on('pause', ({ paused }) => {
+      ui.toast({ type: paused ? 'warning' : 'info', key: paused ? 'game.pause.paused_toast' : 'game.pause.resumed_toast', timeout: 3000 });
+      ui.announce(t(paused ? 'game.pause.paused_toast' : 'game.pause.resumed_toast'));
     });
 
     store.on('settings-updated', ({ changed, byMe }) => {

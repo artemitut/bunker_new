@@ -1278,6 +1278,25 @@
 
     $('#btn-volunteer').hidden = !volunteerOpen();
 
+    // Пауза: індикатор для всіх, кнопка голосування — живим гравцям без ведучого
+    const paused = store.isPaused();
+    $('#pause-badge').hidden = !paused;
+    const pauseInfo = store.pause;
+    if (paused && pauseInfo && pauseInfo.autoResumeAt) {
+      setI18n($('#pause-auto-resume'), 'game.pause.auto_resume', { time: new Date(pauseInfo.autoResumeAt).toLocaleTimeString(i18n.locale, { hour: '2-digit', minute: '2-digit' }) });
+    } else setI18n($('#pause-auto-resume'), null);
+    const pv = store.pauseVotes();
+    const pauseBtn = $('#btn-pause-vote');
+    const showPauseVote = pv.enabled && pv.open && store.isActivePlayer() && ['discussion', 'voting'].includes(phase);
+    pauseBtn.hidden = !showPauseVote;
+    if (showPauseVote) {
+      const isResume = pv.action === 'resume';
+      const key = pv.voted ? (isResume ? 'game.pause.voted_resume' : 'game.pause.voted_pause') : (isResume ? 'game.pause.vote_resume' : 'game.pause.vote_pause');
+      setI18n(pauseBtn, key, { votes: pv.votes, needed: pv.needed });
+      pauseBtn.setAttribute('aria-pressed', String(Boolean(pv.voted)));
+      pauseBtn.classList.toggle('btn--accent', Boolean(pv.voted));
+    }
+
     const cardsBtn = $('#btn-open-cards');
     cardsBtn.hidden = !store.isActivePlayer() || store.actionCards().length === 0;
     const unused = store.unusedCardsCount();
@@ -1321,11 +1340,17 @@
       return;
     }
     timerEl.classList.remove('is-idle');
+    const paused = store.isPaused();
+    timerEl.classList.toggle('is-paused', paused);
     valueEl.textContent = i18n.formatCountdown(remaining);
     const progress = store.timerProgress();
     progressEl.style.strokeDashoffset = String(100 - Math.round((progress === null ? 1 : progress) * 100));
-    const warning = remaining > 0 && remaining <= TIMER_WARNING_SECONDS;
+    const warning = !paused && remaining > 0 && remaining <= TIMER_WARNING_SECONDS;
     timerEl.classList.toggle('is-warning', warning);
+    if (paused) {
+      timerEl.setAttribute('aria-label', t('game.pause.remaining', { time: i18n.formatDuration(Math.ceil(remaining)) }));
+      return;
+    }
 
     // Цокання таймера (js/sound.js): останні 30 с раз на секунду, останні 10 с — прискорене
     if (global.SoundFX && remaining > 0 && remaining <= SOUND_TICK_FROM_SECONDS) {
@@ -1346,7 +1371,7 @@
     // Одноразове попередження, якщо гравець ще не виконав дію фази
     const lobby = store.lobby();
     const key = `${lobby.id}:${lobby.current_round}:${lobby.phase}:${store.timer.endsAt}`;
-    if (warning && !warnedTimers.has(key) && store.isActivePlayer()) {
+    if (warning && !store.isPaused() && !warnedTimers.has(key) && store.isActivePlayer()) {
       warnedTimers.add(key);
       const phase = lobby.phase;
       const info = phase === 'voting' ? store.voteInfo() : null;
@@ -1578,10 +1603,19 @@
     const canRevealMore = store.isActivePlayer() && revealPhase && used < limit && Boolean(next);
     if (!store.isActivePlayer()) setI18n(hint, store.isSpectator() ? 'game.revealed_all_spectator' : null);
     else if (!next) setI18n(hint, 'game.all_revealed');
-    else if (revealPhase && used >= limit) setI18n(hint, 'game.reveal_limit_reached', { limit });
+    else if (revealPhase && used >= limit) {
+      setI18n(hint, null);
+      hint.textContent = `${t('game.reveal_required_done')} · ${t('game.reveal_limit_reached', { limit })}`;
+    }
     else if (revealPhase) {
       setI18n(hint, null);
-      hint.textContent = `${t('game.reveal_free_hint')} · ${t('game.reveals_progress', { count: used, limit })}`;
+      const me = store.me() || {};
+      const required = Number(me.required_reveals_this_round) || 0;
+      const missing = Number(me.missing_reveals) || 0;
+      const duty = required > 0
+        ? (missing > 0 ? t('game.reveal_required_progress', { count: required - missing, required }) : t('game.reveal_required_done'))
+        : t('game.reveals_progress', { count: used, limit });
+      hint.textContent = `${t('game.reveal_free_hint')} · ${duty}`;
     } else setI18n(hint, 'game.only_you_see');
 
     const list = $('#my-character');
@@ -2053,7 +2087,15 @@
     setI18n(skipBtn, votes.skip.voted ? 'game.discussion_votes.skip_voted' : 'game.discussion_votes.skip', skipParams);
     skipBtn.setAttribute('aria-pressed', String(Boolean(votes.skip.voted)));
     skipBtn.classList.toggle('btn--accent', Boolean(votes.skip.voted));
-    skipBtn.disabled = !canVote;
+    const pending = Number(store.state.game && store.state.game.reveals_pending_count) || 0;
+    const skipHint = $('#discussion-votes [data-i18n="game.discussion_votes.skip_hint"], #skip-hint');
+    // Поки хтось не виконав норму розкриттів, перейти до голосування не можна (знімати свій голос — можна)
+    skipBtn.disabled = !canVote || (pending > 0 && !votes.skip.voted);
+    if (skipHint) {
+      skipHint.id = 'skip-hint';
+      if (pending > 0) setI18n(skipHint, 'game.discussion_votes.skip_blocked', { count: pending });
+      else setI18n(skipHint, 'game.discussion_votes.skip_hint');
+    }
 
     const extraBtn = $('#btn-extra-reveal');
     const extraHint = $('#extra-reveal-hint');
@@ -2201,7 +2243,16 @@
     panel.hidden = !isHost;
     if (!isHost) return;
     const phase = store.phase();
-    $('[data-host-action="skip-discussion"]', panel).disabled = phase !== 'discussion';
+    const pending = Number(store.state.game && store.state.game.reveals_pending_count) || 0;
+    const skipBtn = $('[data-host-action="skip-discussion"]', panel);
+    skipBtn.disabled = phase !== 'discussion' || pending > 0;
+    skipBtn.title = pending > 0 ? t('game.discussion_votes.skip_blocked', { count: pending }) : '';
+    const pauseBtn = $('[data-host-action="pause"]', panel);
+    const paused = store.isPaused();
+    pauseBtn.disabled = !['discussion', 'voting'].includes(phase);
+    setI18n(pauseBtn, paused ? 'game.pause.host_resume' : 'game.pause.host_pause');
+    pauseBtn.setAttribute('aria-pressed', String(paused));
+    pauseBtn.classList.toggle('btn--accent', paused);
     const startVoting = $('[data-host-action="start-voting"]', panel);
     startVoting.disabled = !['discussion', 'reveal'].includes(phase);
     const hasTimer = store.timerRemaining() !== null && store.timerRemaining() > 0;
@@ -2231,6 +2282,7 @@
         }
         const map = {
           'skip-discussion': ['game:skip-discussion', {}],
+          pause: ['game:pause-timer', { paused: !store.isPaused() }],
           'start-voting': ['game:start-voting', {}],
           'next-phase': ['game:next-phase', {}],
           extend: ['game:adjust-timer', { seconds: HOST_TIMER_STEP }],
@@ -2246,6 +2298,7 @@
       btn.setAttribute('data-i18n-params', JSON.stringify({ seconds: HOST_TIMER_STEP }));
     });
 
+    $('#btn-pause-vote').addEventListener('click', (event) => withBusy(event.currentTarget, () => callAction('pauseVote')));
     $('#btn-skip-discussion').addEventListener('click', (event) => withBusy(event.currentTarget, () => callAction('discussionVote', 'skip')));
     $('#btn-extra-reveal').addEventListener('click', (event) => withBusy(event.currentTarget, () => callAction('discussionVote', 'extra')));
 

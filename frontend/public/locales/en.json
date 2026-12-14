@@ -432,11 +432,27 @@
       "skip_hint": "Once a majority of living players agrees, the discussion ends early",
       "extra": "Extra trait reveal this round ({votes}/{needed})",
       "extra_voted": "You voted for an extra reveal ({votes}/{needed}). Click to withdraw",
-      "extra_hint": "If a majority agrees, every living player may reveal one more trait this round (at most once per round)",
-      "extra_used": "The extra reveal is active this round: limit of {limit} traits",
+      "extra_hint": "If a majority agrees, every living player must reveal one more trait this round and the discussion is extended by 60 s (at most once per round)",
+      "extra_used": "Extra reveal is active: reveal {limit} traits this round",
       "vote_saved": "Vote counted",
-      "vote_removed": "Vote withdrawn"
-    }
+      "vote_removed": "Vote withdrawn",
+      "skip_blocked": "You can go to the vote once everyone has revealed their required traits (still missing: {count})"
+    },
+    "pause": {
+      "badge": "PAUSED",
+      "remaining": "Paused, {time} left",
+      "auto_resume": "The game resumes automatically at {time}",
+      "host_pause": "Pause",
+      "host_resume": "Resume game",
+      "vote_pause": "Pause to talk it over ({votes}/{needed})",
+      "vote_resume": "Resume game ({votes}/{needed})",
+      "voted_pause": "You voted to pause ({votes}/{needed}). Click to withdraw",
+      "voted_resume": "You voted to resume ({votes}/{needed}). Click to withdraw",
+      "paused_toast": "The game is paused",
+      "resumed_toast": "The game continues"
+    },
+    "reveal_required_progress": "Required this round: {count}/{required}",
+    "reveal_required_done": "This round’s required reveals are done"
   },
   "attributes": {
     "title": "Attributes",
@@ -770,9 +786,16 @@
       "card_reflect": "{nickname} prepares a mirror: the first vote against them will bounce back to its author",
       "rumor": "Rumour has it: someone in the bunker has “{attribute}” — {value}",
       "discussion_skipped": "A majority of living players ({votes}/{total}) voted to end the discussion early. Moving on to the vote",
-      "extra_reveal_activated": "A majority of living players ({votes}/{total}) voted for an extra reveal: this round everyone may reveal up to {limit} traits",
+      "extra_reveal_activated": "A majority of living players ({votes}/{total}) voted for an extra reveal: this round everyone must reveal {limit} traits, and the discussion is extended by {seconds} s",
       "host_skipped_discussion": "The host ended the discussion early. Moving on to the vote",
-      "lobby_settings_updated": "{nickname} changed the game rules: {settings}. Everyone’s ready status was reset, please confirm again"
+      "lobby_settings_updated": "{nickname} changed the game rules: {settings}. Everyone’s ready status was reset, please confirm again",
+      "timer_paused": "Timer paused ({seconds} s left)",
+      "timer_resumed": "The game continues: {seconds} s left in this phase",
+      "host_paused": "The host paused the game ({seconds} s left)",
+      "host_resumed": "The host resumed the game: {seconds} s left in this phase",
+      "timer_paused_by_vote": "A majority of living players ({votes}/{total}) paused the game to talk it over ({seconds} s left)",
+      "timer_resumed_by_vote": "A majority of living players ({votes}/{total}) voted to continue: {seconds} s left in this phase",
+      "timer_auto_resumed": "The pause lasted more than {minutes} min, so the game resumed automatically: {seconds} s left in this phase"
     }
   },
   "toast": {
@@ -852,7 +875,10 @@
     "game_content_missing": "The catalogues lack active cards to start the game",
     "too_many_players": "Too many players: maximum {max}",
     "no_host": "The lobby has no host",
-    "extra_reveal_used": "The extra reveal has already been used this round"
+    "extra_reveal_used": "The extra reveal has already been used this round",
+    "reveals_pending": "All living players must first reveal this round’s required traits (not yet revealed: {players})",
+    "host_controls_pause": "In a game with a host, only the host pauses and resumes",
+    "use_host_pause": "As the host, use the “Pause” button on the host panel"
   },
   "settings": {
     "title": "Settings",
@@ -1202,7 +1228,9 @@
     "setting_duplicate": "This setting was sent twice",
     "setting_range": "A whole number from {min} to {max}",
     "setting_boolean": "Must be “Yes” or “No”",
-    "setting_option": "Allowed values: {options}"
+    "setting_option": "Allowed values: {options}",
+    "pause_flag": "Pause must be a boolean (true or false)",
+    "pause_action": "The vote can only be for “pause” or “resume”"
   },
   "effects": {
     "title": "Effects",

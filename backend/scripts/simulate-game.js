@@ -334,6 +334,7 @@ const simulation = {
   finished: false,
   phase: null,
   round: 0,
+  pauses: 0,
   stats: { reveals: 0, votes: 0, cardsUsed: 0, cardsRejected: 0, events: 0, eliminated: 0, chat: 0 },
   restoreSettings: null,
   adminToken: null,
@@ -391,6 +392,15 @@ function attachObserver(player) {
     if (skills.length) log('system', `required skills: ${skills.join(', ')}`);
     log('system', `bunker capacity ${paint(ANSI.bold, payload.bunker_capacity)}, rounds ${payload.total_rounds}`);
     restoreSettings();
+  });
+
+  socket.on('game:timer-paused', (payload) => {
+    simulation.pauses += 1;
+    log('phase', paint(ANSI.yellow, `PAUSED (${Math.ceil((payload.remaining_ms || 0) / 1000)}s left in ${String(payload.phase).toUpperCase()})`));
+  });
+
+  socket.on('game:timer-resumed', (payload) => {
+    log('phase', paint(ANSI.yellow, `RESUMED (${Math.ceil((payload.remaining_ms || 0) / 1000)}s left)`));
   });
 
   socket.on('game:new-round', (payload) => {
@@ -490,10 +500,13 @@ async function playerDiscussionVotes(player) {
     try {
       await request(player.socket, event, { vote: true });
       log('vote', `${player.name} ${paint(ANSI.gray, kind)}`);
+      return true;
     } catch (err) {
-      if (!['errors.wrong_phase', 'errors.extra_reveal_used', 'errors.player_not_active'].includes(err.code)) {
+      // reveals_pending — хтось ще не відкрив обов'язкову характеристику: спробуємо пізніше
+      if (!['errors.wrong_phase', 'errors.extra_reveal_used', 'errors.player_not_active', 'errors.reveals_pending'].includes(err.code)) {
         log('warn', `${player.name}: ${kind} rejected — ${errorText(err)}`);
       }
+      return false;
     }
   };
   if (player.extraVoteRound !== round && !votes.extra_reveal.used && !votes.extra_reveal.voted) {
@@ -501,10 +514,35 @@ async function playerDiscussionVotes(player) {
     if (Math.random() < 0.35) await send('game:extra-reveal-vote', 'votes for an extra reveal this round');
   }
   const me = player.me;
-  const doneRevealing = me.revealed_this_round && !me.can_reveal;
-  if (doneRevealing && player.skipVoteRound !== round && !votes.skip.voted) {
-    player.skipVoteRound = round;
-    if (Math.random() < 0.8) await send('game:skip-discussion', 'votes to skip the discussion');
+  const doneRevealing = !me.missing_reveals && !me.can_reveal;
+  const nobodyPending = !(state.game && state.game.reveals_pending_count);
+  if (doneRevealing && nobodyPending && player.skipVoteRound !== round && !votes.skip.voted) {
+    if (Math.random() < 0.8) {
+      if (await send('game:skip-discussion', 'votes to skip the discussion')) player.skipVoteRound = round;
+    } else {
+      player.skipVoteRound = round;
+    }
+  }
+}
+
+/** Пауза для обговорення (без ведучого): одна пауза за гру в першому голосуванні, на паузі — голоси за продовження. */
+async function playerPauseVotes(player) {
+  const state = player.state;
+  if (!player.isActive || !state || !state.game) return;
+  const pv = state.game.pause_votes;
+  if (!pv || !pv.enabled || !pv.open || pv.voted) return;
+  const key = `${state.lobby.current_round}:${state.lobby.phase}:${pv.action}`;
+  if (player.pauseVoteKey === key) return;
+  player.pauseVoteKey = key;
+  // Один раз за гру всі голосують за паузу в першому голосуванні, а потім одразу — за продовження
+  const wants = pv.action === 'resume' ? true : simulation.pauses < 1 && state.lobby.phase === 'voting';
+  if (!wants) return;
+  try {
+    const result = await request(player.socket, 'game:pause-vote', { vote: true, action: pv.action });
+    if (result && result.stale) return;
+    log('vote', `${player.name} ${paint(ANSI.gray, pv.action === 'resume' ? 'votes to resume the game' : 'votes to pause and talk it over')}`);
+  } catch (err) {
+    if (!['errors.wrong_phase', 'errors.player_not_active'].includes(err.code)) log('warn', `${player.name}: pause vote rejected — ${errorText(err)}`);
   }
 }
 
@@ -699,7 +737,9 @@ async function tick(player) {
       await playerReveal(player);
       await playerUseCard(player);
       await playerDiscussionVotes(player);
+      await playerPauseVotes(player);
     } else if (phase === 'voting') {
+      await playerPauseVotes(player);
       await playerUseCard(player);
       await playerVote(player);
     } else if (phase === 'result' || phase === 'event') {

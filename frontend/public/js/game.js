@@ -11,7 +11,7 @@
  *
  * Події стора (store.on): change, phase, timer, new-round, revealed, vote-cast, eliminated,
  * card-used, event, finished, game-started, chat, left, player-disconnected, player-reconnected,
- * discussion-votes, extra-reveal, settings-updated.
+ * discussion-votes, extra-reveal, settings-updated, pause.
  */
 (function initGameStore(global) {
   const ATTRIBUTES = Object.freeze(['profession', 'biology', 'health', 'hobby', 'skill', 'trait', 'phobia', 'personal_item']);
@@ -67,6 +67,9 @@
     localVotes: new Map(),
     voteKey: null,
     myRevealRound: null,
+    // Пауза таймера: { paused, remainingMs, autoResumeAt, phase } (з lobby:state і game:timer-paused)
+    pause: null,
+    pauseVotes: null,
     discussionVotes: null,
     events: [],
     finished: null,
@@ -244,10 +247,37 @@
     data.timer = { phase: phaseName, endsAt, total, round: round() };
   }
 
-  /** Залишок секунд до кінця фази (null — без обмеження часу). */
+  /** Чи стоїть таймер поточної фази на паузі. */
+  function isPaused() {
+    return Boolean(data.pause && data.pause.paused && data.pause.phase === phase());
+  }
+
+  /** Залишок секунд до кінця фази (null — без обмеження часу). На паузі — «заморожений» залишок. */
   function timerRemaining() {
+    if (isPaused()) return Math.max(0, (Number(data.pause.remainingMs) || 0) / 1000);
     if (!data.timer.endsAt) return null;
     return Math.max(0, (data.timer.endsAt - now()) / 1000);
+  }
+
+  /** Шкала таймера на паузі: endsAt не відомий, тож тримаємо загальну тривалість фази. */
+  function pauseTimerScale(phaseName, remainingMs) {
+    const remaining = Math.max(0, (Number(remainingMs) || 0) / 1000);
+    const previous = data.timer;
+    const key = PHASE_TIMER_SETTINGS[phaseName];
+    const configured = key ? Number(settings()[key]) : NaN;
+    const sameTimer = previous.phase === phaseName && previous.total && sameId(previous.round, round());
+    const total = sameTimer
+      ? Math.max(previous.total, remaining)
+      : (Number.isFinite(configured) && configured > 0 ? Math.max(configured, remaining) : remaining);
+    data.timer = { phase: phaseName, endsAt: null, total, round: round() };
+  }
+
+  /** Голоси за паузу / продовження: { open, enabled, action: pause|resume, votes, needed, voted }. */
+  function pauseVotes() {
+    const game = data.state && data.state.game;
+    const base = (game && game.pause_votes) || { open: false, enabled: false, action: 'pause', votes: 0, needed: 0, voted: false };
+    const live = data.pauseVotes && data.pauseVotes.phase === phase() && data.pauseVotes.action === base.action ? data.pauseVotes : null;
+    return { ...base, ...(live ? { votes: live.votes, needed: live.needed } : {}) };
   }
 
   function timerProgress() {
@@ -262,6 +292,8 @@
     data.localVotes.clear();
     data.voteKey = null;
     data.myRevealRound = null;
+    data.pause = null;
+    data.pauseVotes = null;
     data.discussionVotes = null;
     data.events = [];
     data.finished = null;
@@ -326,7 +358,19 @@
       }
     });
 
-    if (state.lobby.timer_ends_at !== undefined) setTimer(state.lobby.phase, state.lobby.timer_ends_at);
+    // На паузі lobby.timer_ends_at — дедлайн автопродовження, а не кінець фази: показуємо збережений залишок
+    const game = state.game || null;
+    data.pause = game && (game.is_paused || game.isPaused)
+      ? {
+          paused: true,
+          remainingMs: Number(game.paused_remaining_ms ?? game.pausedRemainingMs) || 0,
+          autoResumeAt: parseTime(game.pause_auto_resume_at),
+          phase: state.lobby.phase,
+        }
+      : null;
+    data.pauseVotes = null;
+    if (data.pause) pauseTimerScale(state.lobby.phase, data.pause.remainingMs);
+    else if (state.lobby.timer_ends_at !== undefined) setTimer(state.lobby.phase, state.lobby.timer_ends_at);
     syncVoteKey();
 
     if (Array.isArray(state.chat)) mergeChat(state.chat);
@@ -742,6 +786,8 @@
 
     'game:phase-changed': (payload) => {
       if (!isForCurrentLobby(payload)) return;
+      data.pause = null;
+      data.pauseVotes = null;
       const previous = phase();
       const fields = { phase: payload.phase };
       if (payload.round !== undefined) fields.current_round = payload.round;
@@ -784,6 +830,42 @@
       const isMe = sameId(payload.player_id, myPlayerId());
       if (isMe && (payload.mode === undefined || payload.mode === 'player')) data.myRevealRound = payload.round !== undefined ? Number(payload.round) : round();
       emit('revealed', { ...payload, player: updated, isMe });
+    },
+
+    'game:timer-paused': (payload) => {
+      if (!isForCurrentLobby(payload)) return;
+      const wasPaused = isPaused();
+      data.pause = {
+        paused: true,
+        remainingMs: Number(payload.remaining_ms) || 0,
+        autoResumeAt: parseTime(payload.auto_resume_at),
+        phase: payload.phase || phase(),
+      };
+      data.pauseVotes = null;
+      pauseTimerScale(data.pause.phase, data.pause.remainingMs);
+      if (!wasPaused) emit('pause', { paused: true });
+      emit('change', { reason: 'pause' });
+    },
+
+    'game:timer-resumed': (payload) => {
+      if (!isForCurrentLobby(payload)) return;
+      const wasPaused = isPaused();
+      data.pause = null;
+      data.pauseVotes = null;
+      setTimer(payload.phase || phase(), payload.ends_at);
+      if (wasPaused) emit('pause', { paused: false });
+      emit('change', { reason: 'pause' });
+    },
+
+    'game:pause-votes': (payload) => {
+      if (!isForCurrentLobby(payload)) return;
+      data.pauseVotes = {
+        phase: payload.phase,
+        action: payload.action,
+        votes: Number(payload.votes) || 0,
+        needed: Number(payload.needed) || 0,
+      };
+      emit('change', { reason: 'pause-votes' });
     },
 
     'game:discussion-votes': (payload) => {
@@ -975,6 +1057,11 @@
     revealOrder,
     timerRemaining,
     timerProgress,
+    isPaused,
+    pauseVotes,
+    get pause() {
+      return data.pause;
+    },
     get timer() {
       return data.timer;
     },

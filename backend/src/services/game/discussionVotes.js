@@ -1,6 +1,7 @@
 'use strict';
 
 const AppError = require('../../utils/AppError');
+const reveal = require('./reveal');
 
 /**
  * Голосування живих гравців у фазі обговорення:
@@ -15,6 +16,9 @@ const AppError = require('../../utils/AppError');
  */
 
 const KINDS = Object.freeze({ skip: 'skip', extra: 'extra' });
+
+/** На скільки секунд подовжується обговорення після активації додаткового розкриття. */
+const EXTRA_REVEAL_BONUS_SECONDS = 60;
 
 function majority(count) {
   return Math.floor(count / 2) + 1;
@@ -98,6 +102,13 @@ function cast(ctx, player, kind, value) {
   const current = state(ctx.gs, ctx.round);
   const list = new Set(current[kind]);
   const next = value === undefined || value === null ? !list.has(player.id) : Boolean(value);
+  // За дострокове голосування можна голосувати лише тоді, коли всі живі виконали норму розкриттів раунду
+  if (kind === KINDS.skip && next) {
+    const pending = reveal.pendingRevealers(ctx);
+    if (pending.length) {
+      throw new AppError(409, 'errors.reveals_pending', { count: pending.length, players: pending.map((p) => p.nickname).join(', ') });
+    }
+  }
   if (next) list.add(player.id);
   else list.delete(player.id);
   ctx.gs.discussion_votes = { ...current, [kind]: [...list] };
@@ -121,12 +132,18 @@ async function checkThresholds(ctx) {
   if (!extraRevealUsed(ctx.gs, ctx.round) && extraVotes.length >= needed) {
     ctx.gs.extra_reveal_round = ctx.round;
     ctx.gs.discussion_votes = { ...state(ctx.gs, ctx.round), extra: [] };
-    await ctx.message('chat.system.extra_reveal_activated', { votes: extraVotes.length, total: eligible.length, limit: 2 });
+    await ctx.message('chat.system.extra_reveal_activated', {
+      votes: extraVotes.length,
+      total: eligible.length,
+      limit: 2,
+      seconds: EXTRA_REVEAL_BONUS_SECONDS,
+    });
     result.extraActivated = true;
   }
 
   const skipVotes = state(ctx.gs, ctx.round).skip.filter((id) => allowed.has(id));
-  if (skipVotes.length >= needed) {
+  // Більшість «за», але хтось ще не відкрив обов'язкові характеристики — переходу немає
+  if (skipVotes.length >= needed && !reveal.pendingRevealers(ctx).length) {
     await ctx.message('chat.system.discussion_skipped', { votes: skipVotes.length, total: eligible.length });
     result.skip = true;
   }
@@ -135,6 +152,7 @@ async function checkThresholds(ctx) {
 
 module.exports = {
   KINDS,
+  EXTRA_REVEAL_BONUS_SECONDS,
   majority,
   eligibleIds,
   reset,

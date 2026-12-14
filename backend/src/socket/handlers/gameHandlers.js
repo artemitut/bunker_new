@@ -86,6 +86,24 @@ function registerGameHandlers(socket, limiter) {
     return engine.voteDiscussion(user, lobbyId, 'extra', optionalFlag(payload.vote));
   });
 
+  // Пауза ведучим: { paused?: boolean }
+  on('game:pause-timer', async (payload) => {
+    const lobbyId = await resolveLobbyId(socket, payload);
+    if (payload.paused !== undefined && payload.paused !== null && typeof payload.paused !== 'boolean') {
+      throw invalid('paused', 'validation.pause_flag');
+    }
+    return engine.hostPause(user, lobbyId, payload.paused === null ? undefined : payload.paused);
+  });
+
+  // Голос за паузу / продовження (без ведучого): { vote?: boolean }
+  on('game:pause-vote', async (payload) => {
+    const lobbyId = await resolveLobbyId(socket, payload);
+    if (payload.action !== undefined && payload.action !== null && !['pause', 'resume'].includes(payload.action)) {
+      throw invalid('action', 'validation.pause_action');
+    }
+    return engine.votePause(user, lobbyId, optionalFlag(payload.vote), payload.action || undefined);
+  });
+
   on('game:volunteer', async (payload) => {
     const lobbyId = await resolveLobbyId(socket, payload);
     return engine.volunteer(user, lobbyId, { chosenPlayerId: optionalId(payload, 'chosenPlayerId', ['chosen_player_id']) });

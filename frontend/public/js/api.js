@@ -220,6 +220,13 @@
     extraReveal: (id, vote) => post(`/game/${enc(id)}/extra-reveal`, typeof vote === 'boolean' ? { vote } : {}),
     /** Довідник усіх активних карток дій (без даних про руки гравців). */
     actionCards: () => get('/game/action-cards'),
+    /** Пауза ведучим (paused: true / false). */
+    pause: (id, paused) => post(`/game/${enc(id)}/pause`, typeof paused === 'boolean' ? { paused } : {}),
+    /** Голос живого гравця за паузу / продовження (без ведучого). */
+    pauseVote: (id, vote, action) => post(`/game/${enc(id)}/pause-vote`, {
+      ...(typeof vote === 'boolean' ? { vote } : {}),
+      ...(action ? { action } : {}),
+    }),
   };
 
   // Мова зберігається в профілі через цей модуль (а не напряму з i18n.js), щоб 401 оброблявся однаково.

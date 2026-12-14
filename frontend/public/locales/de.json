@@ -432,11 +432,27 @@
       "skip_hint": "Sobald die Mehrheit der lebenden Spieler zustimmt, endet die Diskussion vorzeitig",
       "extra": "Zusätzliche Aufdeckung in dieser Runde ({votes}/{needed})",
       "extra_voted": "Du bist für eine zusätzliche Aufdeckung ({votes}/{needed}). Klicke, um die Stimme zurückzuziehen",
-      "extra_hint": "Stimmt die Mehrheit zu, dürfen alle lebenden Spieler in dieser Runde ein weiteres Merkmal aufdecken (höchstens einmal pro Runde)",
-      "extra_used": "Die zusätzliche Aufdeckung ist in dieser Runde aktiv: Limit {limit} Merkmale",
+      "extra_hint": "Stimmt die Mehrheit zu, müssen alle lebenden Spieler in dieser Runde ein weiteres Merkmal aufdecken, und die Diskussion wird um 60 s verlängert (höchstens einmal pro Runde)",
+      "extra_used": "Zusätzliche Aufdeckung aktiv: In dieser Runde sind {limit} Merkmale aufzudecken",
       "vote_saved": "Stimme gezählt",
-      "vote_removed": "Stimme zurückgezogen"
-    }
+      "vote_removed": "Stimme zurückgezogen",
+      "skip_blocked": "Zur Abstimmung geht es erst, wenn alle ihre Pflichtmerkmale aufgedeckt haben (noch offen: {count})"
+    },
+    "pause": {
+      "badge": "PAUSE",
+      "remaining": "Pausiert, noch {time}",
+      "auto_resume": "Das Spiel geht um {time} automatisch weiter",
+      "host_pause": "Pause",
+      "host_resume": "Spiel fortsetzen",
+      "vote_pause": "Pause zum Besprechen ({votes}/{needed})",
+      "vote_resume": "Spiel fortsetzen ({votes}/{needed})",
+      "voted_pause": "Du bist für die Pause ({votes}/{needed}). Klicke, um die Stimme zurückzuziehen",
+      "voted_resume": "Du bist fürs Fortsetzen ({votes}/{needed}). Klicke, um die Stimme zurückzuziehen",
+      "paused_toast": "Das Spiel ist pausiert",
+      "resumed_toast": "Das Spiel geht weiter"
+    },
+    "reveal_required_progress": "Pflicht in dieser Runde: {count}/{required}",
+    "reveal_required_done": "Die Pflichtaufdeckungen dieser Runde sind erledigt"
   },
   "attributes": {
     "title": "Eigenschaften",
@@ -770,9 +786,16 @@
       "card_reflect": "{nickname} bereitet einen Spiegel vor: die erste Stimme gegen diese Person fällt auf den Absender zurück",
       "rumor": "Gerüchte gehen um: Jemand im Bunker hat „{attribute}“ — {value}",
       "discussion_skipped": "Die Mehrheit der lebenden Spieler ({votes}/{total}) hat für ein vorzeitiges Ende der Diskussion gestimmt. Weiter zur Abstimmung",
-      "extra_reveal_activated": "Die Mehrheit der lebenden Spieler ({votes}/{total}) hat für eine zusätzliche Aufdeckung gestimmt: In dieser Runde dürfen alle bis zu {limit} Merkmale aufdecken",
+      "extra_reveal_activated": "Die Mehrheit der lebenden Spieler ({votes}/{total}) hat für eine zusätzliche Aufdeckung gestimmt: In dieser Runde müssen alle {limit} Merkmale aufdecken, und die Diskussion wird um {seconds} s verlängert",
       "host_skipped_discussion": "Der Spielleiter hat die Diskussion vorzeitig beendet. Weiter zur Abstimmung",
-      "lobby_settings_updated": "{nickname} hat die Spielregeln geändert: {settings}. Die Bereitschaft aller Spieler wurde zurückgesetzt, bitte bestätige sie erneut"
+      "lobby_settings_updated": "{nickname} hat die Spielregeln geändert: {settings}. Die Bereitschaft aller Spieler wurde zurückgesetzt, bitte bestätige sie erneut",
+      "timer_paused": "Timer pausiert (noch {seconds} s)",
+      "timer_resumed": "Es geht weiter: noch {seconds} s in dieser Phase",
+      "host_paused": "Der Spielleiter hat das Spiel pausiert (noch {seconds} s)",
+      "host_resumed": "Der Spielleiter setzt das Spiel fort: noch {seconds} s in dieser Phase",
+      "timer_paused_by_vote": "Die Mehrheit der lebenden Spieler ({votes}/{total}) hat das Spiel für eine Besprechung pausiert (noch {seconds} s)",
+      "timer_resumed_by_vote": "Die Mehrheit der lebenden Spieler ({votes}/{total}) hat für das Fortsetzen gestimmt: noch {seconds} s in dieser Phase",
+      "timer_auto_resumed": "Die Pause dauerte länger als {minutes} Min., daher geht das Spiel automatisch weiter: noch {seconds} s in dieser Phase"
     }
   },
   "toast": {
@@ -852,7 +875,10 @@
     "game_content_missing": "In den Katalogen fehlen aktive Karten für den Spielstart",
     "too_many_players": "Zu viele Spieler: höchstens {max}",
     "no_host": "Die Lobby hat keinen Spielleiter",
-    "extra_reveal_used": "Die zusätzliche Aufdeckung wurde in dieser Runde bereits genutzt"
+    "extra_reveal_used": "Die zusätzliche Aufdeckung wurde in dieser Runde bereits genutzt",
+    "reveals_pending": "Zuerst müssen alle lebenden Spieler die Pflichtmerkmale dieser Runde aufdecken (noch offen: {players})",
+    "host_controls_pause": "In einem Spiel mit Spielleiter pausiert und setzt nur der Spielleiter fort",
+    "use_host_pause": "Als Spielleiter nutzt du die Schaltfläche „Pause“ im Spielleiter-Bereich"
   },
   "settings": {
     "title": "Einstellungen",
@@ -1202,7 +1228,9 @@
     "setting_duplicate": "Diese Einstellung wurde doppelt übermittelt",
     "setting_range": "Eine ganze Zahl von {min} bis {max}",
     "setting_boolean": "Erforderlich ist „Ja“ oder „Nein“",
-    "setting_option": "Erlaubte Werte: {options}"
+    "setting_option": "Erlaubte Werte: {options}",
+    "pause_flag": "Die Pause muss ein Wahrheitswert sein (true oder false)",
+    "pause_action": "Abgestimmt werden kann nur für „pause“ oder „resume“"
   },
   "effects": {
     "title": "Effekte",

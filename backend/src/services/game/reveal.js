@@ -3,7 +3,7 @@
 const AppError = require('../../utils/AppError');
 const { CHARACTER_ATTRIBUTES } = require('../../utils/constants');
 const { characterSnapshot } = require('../characterService');
-const { revealedOf, valueText, isAttribute } = require('./attributes');
+const { revealedOf, valueText, isAttribute, pickRandom } = require('./attributes');
 
 /**
  * Рекомендований порядок розкриття з налаштувань (attribute_reveal_order).
@@ -54,9 +54,23 @@ function revealLimit(ctx) {
   return extraRevealActive(ctx) ? 2 : 1;
 }
 
-/** Обов'язкове розкриття раунду (щонайменше одне) вже зроблено. */
+/**
+ * Обов'язкова норма розкриттів гравця в поточному раунді (requiredRevealsThisRound):
+ * ліміт раунду (1, або 2 після голосування за додаткове відкриття), але не більше, ніж гравець
+ * ще фізично може відкрити (уже відкрите в раунді + закриті картки).
+ */
+function requiredReveals(ctx, player) {
+  return Math.min(revealLimit(ctx), revealsThisRound(ctx, player) + hiddenAttributes(ctx, player).length);
+}
+
+/** Скільки обов'язкових розкриттів гравцю ще бракує в цьому раунді. */
+function missingReveals(ctx, player) {
+  return Math.max(0, requiredReveals(ctx, player) - revealsThisRound(ctx, player));
+}
+
+/** Обов'язкову норму раунду виконано (на 1-му розкритті для ліміту 1, на 2-му — для ліміту 2). */
 function revealedThisRound(ctx, player) {
-  return revealsThisRound(ctx, player) > 0;
+  return missingReveals(ctx, player) === 0;
 }
 
 /** Чи може гравець відкрити ще одну характеристику в цьому раунді. */
@@ -64,9 +78,9 @@ function canReveal(ctx, player) {
   return revealsThisRound(ctx, player) < revealLimit(ctx) && hiddenAttributes(ctx, player).length > 0;
 }
 
-/** Чи є живі гравці, які ще мають відкрити характеристику в цьому раунді. */
+/** Живі гравці, які ще не виконали обов'язкову норму розкриттів раунду. */
 function pendingRevealers(ctx) {
-  return ctx.alive().filter((player) => !revealedThisRound(ctx, player) && nextReveal(ctx, player));
+  return ctx.alive().filter((player) => missingReveals(ctx, player) > 0);
 }
 
 /**
@@ -103,11 +117,21 @@ async function revealAttribute(ctx, player, attribute, { mode = 'player', silent
   return true;
 }
 
-/** Автоматичне розкриття для тих, хто не встиг до кінця фази. */
+/**
+ * Автоматичне розкриття для тих, хто не виконав норму раунду до кінця обговорення:
+ * сервер відкриває випадкові закриті характеристики, доки норму не буде досягнуто.
+ * Кожне розкриття пишеться в системний чат (chat.system.auto_revealed). Повертає кількість розкриттів.
+ */
 async function autoReveal(ctx) {
+  let count = 0;
   for (const player of pendingRevealers(ctx)) {
-    await revealAttribute(ctx, player, nextReveal(ctx, player), { mode: 'auto' });
+    while (missingReveals(ctx, player) > 0) {
+      const [attribute] = pickRandom(hiddenAttributes(ctx, player), 1);
+      if (!attribute || !(await revealAttribute(ctx, player, attribute, { mode: 'auto' }))) break;
+      count += 1;
+    }
   }
+  return count;
 }
 
 /** game:reveal — перевірки фази, статусу й ліміту; характеристику гравець обирає сам у будь-якому порядку. */
@@ -139,6 +163,8 @@ module.exports = {
   revealLimit,
   extraRevealActive,
   canReveal,
+  requiredReveals,
+  missingReveals,
   revealedThisRound,
   pendingRevealers,
   revealAttribute,

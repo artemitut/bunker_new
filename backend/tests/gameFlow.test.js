@@ -93,6 +93,28 @@ async function systemKeys(player, lobbyId) {
 
 const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 
+/** Кожен із гравців добирає обов'язкову норму розкриттів раунду (me.missing_reveals). */
+async function completeReveals(list, lobbyId) {
+  for (const player of list) {
+    const { me } = await lobbyState(player, lobbyId);
+    for (let i = 0; i < (me.missing_reveals || 0); i += 1) {
+      const res = await post(player, `/api/game/${lobbyId}/reveal`, {});
+      expect(res.status).toBe(200);
+    }
+  }
+}
+
+/** Опитує стан, доки predicate(state) не стане true (або минуть timeoutMs). */
+async function waitForState(player, lobbyId, predicate, timeoutMs = 3000) {
+  const started = Date.now();
+  let state = await lobbyState(player, lobbyId);
+  while (!predicate(state) && Date.now() - started < timeoutMs) {
+    await sleep(100);
+    state = await lobbyState(player, lobbyId);
+  }
+  return state;
+}
+
 /** Підсумок голосів зі стану: { player_id: votes }. */
 const totalsOf = (vote) => Object.fromEntries((vote.results || []).map((r) => [r.player_id, r.votes]));
 
@@ -458,6 +480,7 @@ describe('Режим без ведучого: достроковий перех�
   let owner;
   let others;
   let lobbyId;
+  let discussionEndsAt;
 
   beforeAll(async () => {
     owner = await guest(`Own${RUN}`.slice(0, 20));
@@ -467,7 +490,7 @@ describe('Режим без ведучого: достроковий перех�
     expect(created.status).toBe(201);
     lobbyId = created.body.data.lobby.id;
     await models.Lobby.update({
-      settings: { ...LOBBY_SETTINGS, auto_start_when_ready: false, discussion_timer_seconds: 4, vote_timer_seconds: 600 },
+      settings: { ...LOBBY_SETTINGS, auto_start_when_ready: false, discussion_timer_seconds: 6, vote_timer_seconds: 600 },
     }, { where: { id: lobbyId } });
     for (const p of others) expect((await post(p, `/api/lobby/${lobbyId}/join`)).status).toBe(200);
     for (const p of [owner, ...others]) expect((await post(p, `/api/lobby/${lobbyId}/ready`, { ready: true })).status).toBe(200);
@@ -481,6 +504,18 @@ describe('Режим без ведучого: достроковий перех�
     expect(state.game.bunker_capacity).toBe(2);
     expect(state.lobby.total_rounds).toBe(3);
     expect(state.game.discussion_votes).toEqual(expect.objectContaining({ open: true, eligible: 5, needed: 3 }));
+    discussionEndsAt = new Date(state.lobby.timer_ends_at).getTime();
+
+    // Поки хтось не відкрив обов'язкову характеристику раунду, голосувати за скіп не можна
+    expect(state.game.reveals_pending_count).toBe(5);
+    expect(state.me.required_reveals_this_round).toBe(1);
+    expect(state.me.missing_reveals).toBe(1);
+    const blocked = await post(owner, `/api/game/${lobbyId}/skip-discussion`);
+    expect(blocked.status).toBe(409);
+    expect(blocked.body.error.code).toBe('errors.reveals_pending');
+    expect(blocked.body.error.details.count).toBe(5);
+    await completeReveals([owner, ...others], lobbyId);
+    expect((await lobbyState(owner, lobbyId)).game.reveals_pending_count).toBe(0);
 
     const first = await post(owner, `/api/game/${lobbyId}/skip-discussion`);
     expect(first.body.data).toEqual(expect.objectContaining({ voted: true, skipped: false }));
@@ -518,14 +553,91 @@ describe('Режим без ведучого: достроковий перех�
     // Обов'язкове розкриття раунду виконано автоматично
     voting.players.filter((p) => ['active', 'disconnected'].includes(p.status)).forEach((p) => expect(p.revealed_attributes.length).toBeGreaterThanOrEqual(1));
 
-    // Таймер обговорення (4 с) минув — повторного переходу фази немає
-    await sleep(4500);
+    // Таймер обговорення минув — повторного переходу фази немає
+    await sleep(Math.max(0, discussionEndsAt - Date.now()) + 700);
     const later = await lobbyState(owner, lobbyId);
     expect(later.lobby.phase).toBe('voting');
     expect(later.lobby.current_round).toBe(1);
     expect(later.lobby.timer_ends_at).toBe(votingEndsAt);
     expect(later.game.discussion_votes.skip.votes).toBe(0);
   }, 15000);
+
+  test('пауза голосуванням більшості: залишок часу зберігається, продовження теж більшістю', async () => {
+    let state = await lobbyState(owner, lobbyId);
+    expect(state.lobby.phase).toBe('voting');
+    expect(state.game.is_paused).toBe(false);
+    expect(state.game.pause_votes).toEqual(expect.objectContaining({ open: true, enabled: true, action: 'pause', votes: 0, needed: 2 }));
+    const remainingBefore = new Date(state.lobby.timer_ends_at).getTime() - Date.now();
+
+    const first = await post(owner, `/api/game/${lobbyId}/pause-vote`);
+    expect(first.status).toBe(200);
+    expect(first.body.data).toEqual(expect.objectContaining({ voted: true, changed: null, is_paused: false }));
+    const second = await post(others[0], `/api/game/${lobbyId}/pause-vote`, { vote: true });
+    expect(second.body.data.changed).toBe('paused');
+    expect(second.body.data.is_paused).toBe(true);
+
+    state = await lobbyState(others[1], lobbyId);
+    expect(state.game.is_paused).toBe(true);
+    expect(state.game.isPaused).toBe(true);
+    expect(Math.abs(state.game.paused_remaining_ms - remainingBefore)).toBeLessThan(3000);
+    expect(state.game.pausedRemainingMs).toBe(state.game.paused_remaining_ms);
+    // Поки пауза, timer_ends_at — дедлайн автопродовження (10 хв)
+    const autoResumeIn = new Date(state.lobby.timer_ends_at).getTime() - Date.now();
+    expect(autoResumeIn).toBeGreaterThan(9 * 60 * 1000);
+    expect(autoResumeIn).toBeLessThanOrEqual(10 * 60 * 1000);
+    expect(state.game.pause_votes).toEqual(expect.objectContaining({ action: 'resume', votes: 0, needed: 2 }));
+    expect(await systemKeys(owner, lobbyId)).toContain('chat.system.timer_paused_by_vote');
+    const remainingPaused = state.game.paused_remaining_ms;
+    // Запізнілий голос «за паузу» (клієнт ще не побачив, що пауза вже стоїть) не стає голосом за продовження
+    const stale = await post(others[1], `/api/game/${lobbyId}/pause-vote`, { vote: true, action: 'pause' });
+    expect(stale.body.data).toEqual(expect.objectContaining({ stale: true, voted: false }));
+    expect((await lobbyState(owner, lobbyId)).game.pause_votes.votes).toBe(0);
+    expect((await post(owner, `/api/game/${lobbyId}/pause-vote`, { action: 'stop' })).status).toBe(422);
+
+    await sleep(1200);
+    expect((await post(owner, `/api/game/${lobbyId}/pause-vote`, { vote: true })).body.data.changed).toBeNull();
+    const resumed = await post(others[1], `/api/game/${lobbyId}/pause-vote`, { vote: true });
+    expect(resumed.body.data.changed).toBe('resumed');
+    state = await lobbyState(owner, lobbyId);
+    expect(state.game.is_paused).toBe(false);
+    // Після паузи на фазу лишилося стільки ж, скільки було на момент паузи (час на паузі не «згорів»)
+    const remainingAfter = new Date(state.lobby.timer_ends_at).getTime() - Date.now();
+    expect(Math.abs(remainingAfter - remainingPaused)).toBeLessThan(1500);
+    expect(await systemKeys(owner, lobbyId)).toContain('chat.system.timer_resumed_by_vote');
+  });
+});
+
+describe('Авторозкриття по завершенні таймера обговорення', () => {
+  let players;
+  let lobbyId;
+
+  beforeAll(async () => {
+    players = [];
+    for (let i = 0; i < 4; i += 1) players.push(await guest(`Ar${i}_${RUN}`.slice(0, 20)));
+    const created = await post(players[0], '/api/lobby', { name: `Auto reveal ${RUN}`, max_players: 4, has_host: false });
+    lobbyId = created.body.data.lobby.id;
+    await models.Lobby.update({
+      settings: { ...LOBBY_SETTINGS, auto_start_when_ready: false, discussion_timer_seconds: 2, vote_timer_seconds: 600 },
+    }, { where: { id: lobbyId } });
+    for (const p of players.slice(1)) expect((await post(p, `/api/lobby/${lobbyId}/join`)).status).toBe(200);
+    for (const p of players) expect((await post(p, `/api/lobby/${lobbyId}/ready`, { ready: true })).status).toBe(200);
+    expect((await post(players[0], `/api/lobby/${lobbyId}/start`)).status).toBe(200);
+  });
+
+  test('гравці, що не відкрили характеристику, отримують випадкове авторозкриття перед VOTING', async () => {
+    // Один гравець відкриває сам, решта «тягнуть час»
+    expect((await post(players[0], `/api/game/${lobbyId}/reveal`, { attribute: 'skill' })).status).toBe(200);
+    const state = await waitForState(players[1], lobbyId, (s) => s.lobby.phase === 'voting', 6000);
+    expect(state.lobby.phase).toBe('voting');
+    expect(state.lobby.current_round).toBe(1);
+    const byId = Object.fromEntries(state.players.map((p) => [p.id, p]));
+    const p0 = (await lobbyState(players[0], lobbyId)).me.player_id;
+    expect(byId[p0].revealed_attributes).toEqual(['skill']);
+    state.players.forEach((p) => expect(p.revealed_attributes).toHaveLength(1));
+    const keys = await systemKeys(players[1], lobbyId);
+    expect(keys.filter((k) => k === 'chat.system.auto_revealed')).toHaveLength(3);
+    expect(keys.indexOf('chat.system.voting_started')).toBeGreaterThan(keys.lastIndexOf('chat.system.auto_revealed'));
+  }, 10000);
 });
 
 describe('Ігровий процес (режим з ведучим)', () => {
@@ -729,12 +841,22 @@ describe('Ігровий процес (режим з ведучим)', () => {
     });
 
     test('більшість «за» → ліміт 2 для всіх живих, 3-тє розкриття відхилено, повторне голосування в раунді заборонено', async () => {
+      const endsBefore = new Date((await models.Lobby.findByPk(lobbyId)).timer_ends_at).getTime();
       const third = await post(players[3], extraUrl(), { vote: true });
       expect(third.status).toBe(200);
       expect(third.body.data.extra_reveal_used).toBe(true);
       expect(third.body.data.reveal_limit).toBe(2);
       expect(third.body.data.phase).toBe('discussion');
       expect(third.body.data.votes.extra_reveal).toEqual(expect.objectContaining({ votes: 0, used: true }));
+
+      // Обговорення продовжено рівно на 60 с
+      const endsAfter = new Date((await models.Lobby.findByPk(lobbyId)).timer_ends_at).getTime();
+      expect(endsAfter - endsBefore).toBe(60 * 1000);
+      // Норма раунду — 2: P1 уже відкрив одну, тож бракує ще однієї; P3 не відкривав нічого — бракує двох
+      const p1 = await lobbyState(players[1], lobbyId);
+      expect(p1.me.required_reveals_this_round).toBe(2);
+      expect(p1.me.missing_reveals).toBe(1);
+      expect((await lobbyState(players[3], lobbyId)).me.missing_reveals).toBe(2);
 
       const state = await lobbyState(players[0], lobbyId);
       expect(state.game.extra_reveal_used_this_round).toBe(true);
@@ -754,7 +876,63 @@ describe('Ігровий процес (режим з ведучим)', () => {
       expect(again.status).toBe(409);
       expect(again.body.error.code).toBe('errors.extra_reveal_used');
 
-      expect(await systemKeys(players[1], lobbyId)).toContain('chat.system.extra_reveal_activated');
+      const { messages } = (await request(app).get(`/api/game/${lobbyId}/chat?channel=main`).set(auth(players[1].token))).body.data;
+      const notice = messages.find((m) => m.content === 'chat.system.extra_reveal_activated');
+      expect(notice.metadata.params).toEqual(expect.objectContaining({ limit: 2, seconds: 60 }));
+    });
+
+    test('ведучий ставить на паузу й знімає її: залишок часу зберігається; гравці в режимі з ведучим паузою не керують', async () => {
+      const before = await models.Lobby.findByPk(lobbyId);
+      const remainingBefore = new Date(before.timer_ends_at).getTime() - Date.now();
+
+      const byPlayer = await post(players[0], `/api/game/${lobbyId}/pause-vote`);
+      expect(byPlayer.status).toBe(403);
+      expect(byPlayer.body.error.code).toBe('errors.host_controls_pause');
+      const notHost = await post(players[0], `/api/game/${lobbyId}/pause`);
+      expect(notHost.status).toBe(403);
+
+      const paused = await post(host, `/api/game/${lobbyId}/pause`, { paused: true });
+      expect(paused.status).toBe(200);
+      expect(paused.body.data.is_paused).toBe(true);
+      const state = await lobbyState(players[1], lobbyId);
+      expect(state.game.is_paused).toBe(true);
+      expect(Math.abs(state.game.paused_remaining_ms - remainingBefore)).toBeLessThan(2000);
+      const lobbyPaused = await models.Lobby.findByPk(lobbyId);
+      expect(lobbyPaused.game_state.pause).toEqual(expect.objectContaining({ paused: true, phase: 'discussion' }));
+      expect(timerService.has(lobbyId)).toBe(true); // таймер запобіжника (автопродовження за 10 хв)
+
+      // Ведучий може подовжити таймер і на паузі — змінюється збережений залишок
+      const extended = await post(host, `/api/game/${lobbyId}/timer`, { seconds: 30 });
+      expect(extended.status).toBe(200);
+      expect(extended.body.data.paused_remaining_ms - state.game.paused_remaining_ms).toBe(30 * 1000);
+
+      await sleep(1000);
+      const resumed = await post(host, `/api/game/${lobbyId}/pause`, { paused: false });
+      expect(resumed.body.data.is_paused).toBe(false);
+      const remainingAfter = new Date(resumed.body.data.timer_ends_at).getTime() - Date.now();
+      expect(Math.abs(remainingAfter - extended.body.data.paused_remaining_ms)).toBeLessThan(1500);
+      const keys = await systemKeys(players[1], lobbyId);
+      expect(keys).toContain('chat.system.host_paused');
+      expect(keys).toContain('chat.system.host_resumed');
+    });
+
+    test('запобіжник: пауза довше 10 хв знімається автоматично (і переживає рестарт сервера)', async () => {
+      expect((await post(host, `/api/game/${lobbyId}/pause`)).body.data.is_paused).toBe(true);
+      const lobby = await models.Lobby.findByPk(lobbyId);
+      const remaining = lobby.game_state.pause.remaining_ms;
+      // «Рестарт»: таймери в пам'яті втрачено, відновлення з БД ставить таймер на дедлайн автопродовження
+      timerService.clearAll();
+      expect(await timerService.restoreAfterRestart()).toBeGreaterThanOrEqual(1);
+      expect(timerService.has(lobbyId)).toBe(true);
+      // Спрацювання цього таймера (через 10 хв) — знімає паузу, а не завершує фазу
+      const engine = require('../src/services/game/engine');
+      await engine.onTimer(lobbyId, 'discussion', new Date(lobby.timer_ends_at).toISOString());
+      const state = await lobbyState(players[0], lobbyId);
+      expect(state.lobby.phase).toBe('discussion');
+      expect(state.game.is_paused).toBe(false);
+      const left = new Date(state.lobby.timer_ends_at).getTime() - Date.now();
+      expect(Math.abs(left - remaining)).toBeLessThan(1500);
+      expect(await systemKeys(players[0], lobbyId)).toContain('chat.system.timer_auto_resumed');
     });
   });
 
@@ -836,6 +1014,11 @@ describe('Ігровий процес (режим з ведучим)', () => {
 
     describe('Підрахунок голосів', () => {
       test('раунд 1: подвоєний голос і зміна голосу враховуються, виключено лідера', async () => {
+        // Доки хтось не виконав норму розкриттів (2 після додаткового відкриття), ведучий не може почати голосування
+        const early = await post(host, `/api/game/${lobbyId}/start-voting`);
+        expect(early.status).toBe(409);
+        expect(early.body.error.code).toBe('errors.reveals_pending');
+        await completeReveals(players, lobbyId);
         const started = await post(host, `/api/game/${lobbyId}/start-voting`);
         expect(started.status).toBe(200);
         expect(started.body.data.phase).toBe('voting');
@@ -922,6 +1105,14 @@ describe('Ігровий процес (режим з ведучим)', () => {
       });
 
       test('ведучий достроково переходить до голосування; гравець голосує за скіп лише в обговоренні', async () => {
+        // Спершу всі живі мають відкрити обов'язкову характеристику раунду
+        const blockedVote = await post(players[0], `/api/game/${lobbyId}/skip-discussion`, { vote: true });
+        expect(blockedVote.status).toBe(409);
+        expect(blockedVote.body.error.code).toBe('errors.reveals_pending');
+        const blockedHost = await post(host, `/api/game/${lobbyId}/skip-discussion`);
+        expect(blockedHost.status).toBe(409);
+        await completeReveals([players[0], players[1], players[3]], lobbyId);
+
         const vote = await post(players[0], `/api/game/${lobbyId}/skip-discussion`, { vote: true });
         expect(vote.status).toBe(200);
         expect(vote.body.data).toEqual(expect.objectContaining({ voted: true, skipped: false, phase: 'discussion' }));

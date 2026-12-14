@@ -27,7 +27,7 @@
 ## Цикл гри
 
 ```
-discussion → reveal → voting → result → [event] → наступний раунд / finished
+discussion → voting → result → [event] → наступний раунд / finished
 ```
 
 - **Старт.** Місткість бункера = `max(2, floor(учасники / 2))`, де учасники — гравці без ведучого
@@ -36,25 +36,33 @@ discussion → reveal → voting → result → [event] → наступний �
   опустити її нижче 2 (і підняти вище «учасники − 1»). Поле `bunker_capacity` катастрофи лишається довідковим. У режимі «з ведучим»
   ведучий не грає й не отримує персонажа. Кожен гравець отримує 8 характеристик і `action_cards_per_player` (2) карток дій.
   Подія бункера вибирається на старті й прихована, доки не спрацює.
-- **discussion / reveal.** За раунд гравець відкриває одну будь-яку закриту характеристику у довільному порядку
-  (`attribute_reveal_order` — лише підказка для автоматичного розкриття). Відкривати можна в обговоренні та у фазі reveal.
-  Понад ліміт раунду — `409 errors.reveal_limit { limit }`. Примусові розкриття від карток і подій (`mode: 'forced'`)
-  у ліміт не зараховуються.
+- **discussion.** За раунд гравець відкриває одну будь-яку закриту характеристику у довільному порядку
+  (`attribute_reveal_order` — лише підказка для автоматичного розкриття). Понад ліміт раунду —
+  `409 errors.reveal_limit { limit }`. Примусові розкриття від карток і подій (`mode: 'forced'`) у ліміт не зараховуються.
+- **Обов'язкова норма відкриттів.** Кожен живий гравець мусить відкрити в раунді `required_reveals_this_round`
+  характеристик: 1, або 2 після активації додаткового відкриття (але не більше, ніж у нього лишилося закритих).
+  Поки хоч один живий гравець не виконав норму, достроковий перехід до голосування заблоковано: голос «так» за скіп,
+  `game:skip-discussion` ведучого та `game:start-voting` у фазі обговорення повертають
+  `409 errors.reveals_pending { count, players }`. Коли таймер обговорення закінчується (або ведучий натискає
+  `game:next-phase`), сервер сам відкриває випадкові закриті характеристики тим, хто не виконав норму
+  (`mode: 'auto'`, `chat.system.auto_revealed`), і лише потім перемикає фазу на `voting`.
+  У стані: `me.required_reveals_this_round`, `me.missing_reveals`, `game.reveals_pending_count`.
 - **Голосування в обговоренні** (лише живі гравці в статусі `active`, без ведучого й спостерігачів; більшість —
   `floor(живі / 2) + 1`; повторне натискання знімає голос, `{ vote: true|false }` задає його явно):
   - *достроковий перехід до голосування* — щойно набрано більшість, фаза перемикається на `voting`
     (`chat.system.discussion_skipped`); у режимі з ведучим його `game:skip-discussion` перемикає фазу одразу
     (`chat.system.host_skipped_discussion`). Новий таймер голосування замінює таймер обговорення, а застаріле
     спрацювання старого таймера ігнорується (перевірка фази й `timer_ends_at`);
-  - *додаткове відкриття* — після більшості ліміт добровільних розкриттів у поточному раунді зростає з 1 до 2 для
-    всіх живих (`gs.extra_reveal_round`, `chat.system.extra_reveal_activated`). Не більше 1 разу за раунд
-    (`409 errors.extra_reveal_used`).
+  - *додаткове відкриття* — після більшості ліміт і обов'язкова норма розкриттів у поточному раунді зростають з 1
+    до 2 для всіх живих, а обговорення подовжується на 60 с (`gs.extra_reveal_round`,
+    `chat.system.extra_reveal_activated { limit, seconds: 60 }`, подія
+    `game:extra-reveal-activated { round, limit, added_seconds, timer_ends_at }` і новий `lobby:state`). Якщо гру
+    на паузі, 60 с додаються до збереженого залишку. Не більше 1 разу за раунд (`409 errors.extra_reveal_used`).
   - Голоси скидаються при будь-якій зміні фази; голос вибулого гравця видаляється, а поріг перевіряється повторно після
     вибуття, виходу чи відключення гравця.
   - Лічильники — у `lobby:state` → `game.discussion_votes { open, eligible, needed, skip: { votes, needed, voted },
     extra_reveal: { votes, needed, voted, used } }`, `game.extra_reveal_used_this_round`, `game.reveal_limit`,
-    а також `me.reveals_this_round`, `me.reveal_limit`, `me.can_reveal`, `me.hidden_attributes`. Якщо фазу reveal завершено, нерозкриті характеристики
-  відкриваються автоматично (`mode: 'auto'`).
+    а також `me.reveals_this_round`, `me.reveal_limit`, `me.can_reveal`, `me.hidden_attributes`.
 - **voting.** Голосують лише гравці в статусі `active`: відключені не голосують і не блокують завершення. Голос можна
   змінити (до 5 разів). Без ведучого голосування закривається, коли проголосували всі або вийшов таймер.
 - **Підрахунок.** Скасовані голоси (`cancel_vote`), множники (`double_vote`), перенаправлення та відбиття (`steal_vote`)
@@ -76,6 +84,7 @@ discussion → reveal → voting → result → [event] → наступний �
 | --- | --- | --- |
 | Переходи фаз | Сервер за таймерами та умовами (усі розкрили / усі проголосували) | Ведучий: `game:next-phase`, `game:start-voting` |
 | Таймер вийшов | Автоматичний перехід | `game:timer-end` і `game.timer_expired = true`, фаза чекає на ведучого |
+| Пауза | Голосування живих гравців «Пауза для обговорення (X/Y)» / «Продовжити гру (X/Y)» | `game:pause-timer` |
 | Додатково | — | `game:adjust-timer` (±N с), `game:trigger-event`, `game:finish` |
 
 ### Таймери
@@ -85,6 +94,34 @@ discussion → reveal → voting → result → [event] → наступний �
 у БД і розсилає час завершення (`game:timer-start { phase, ends_at }`). Після рестарту `timerService.restoreAfterRestart()`
 перепланує таймери всіх лобі в `playing`/`voting`: прострочені спрацьовують одразу. Застарілий таймер (фаза або час
 змінилися) і таймер завершеного лобі ігноруються.
+
+### Пауза таймера
+
+Паузу можна поставити лише у фазах `discussion` і `voting`.
+
+- **З ведучим** — `game:pause-timer { paused? }` (без `paused` перемикає стан), чат `host_paused` / `host_resumed`.
+- **Без ведучого** — голосування живих гравців у статусі `active` (`game:pause-vote { vote?, action }`), більшість
+  `floor(n / 2) + 1`; чат `timer_paused_by_vote` / `timer_resumed_by_vote { votes, total }`. `action` (`pause` |
+  `resume`) — це дія, яку бачив клієнт: якщо стан уже змінився, голос ігнорується (`stale: true`), тож запізнілий
+  «продовжити» не стане голосом за нову паузу. У режимі з ведучим гравцям повертається
+  `403 errors.host_controls_pause`, ведучому — `403 errors.use_host_pause`.
+- Голоси скидаються при зміні стану паузи, зміні фази та вибутті гравця.
+
+Збереження стану:
+
+- `game_state.pause = { paused, remaining_ms, paused_at, auto_resume_at, phase, round, by }`, де
+  `remaining_ms = max(1000, timer_ends_at − now)`.
+- Поки гра на паузі, `lobbies.timer_ends_at` зберігає момент автоматичного відновлення (now + 10 хв). Тому
+  `restoreAfterRestart()` працює без змін: після рестарту таймер планується на цей момент, а `onTimer` бачить паузу
+  й відновлює гру (`chat.system.timer_auto_resumed`), а не перемикає фазу.
+- Під час відновлення `timer_ends_at = now + remaining_ms`, і розсилаються `game:timer-resumed` та `game:timer-start`.
+- `game:adjust-timer` на паузі змінює збережений залишок.
+
+У `lobby:state` → `game` є такі поля:
+
+- `is_paused`, `paused_remaining_ms` і `pause_auto_resume_at`;
+- аліаси `isPaused` і `pausedRemainingMs`;
+- `pause_votes { open, enabled, action, votes, needed, voted }`.
 
 ## Картки дій
 
@@ -151,6 +188,8 @@ discussion → reveal → voting → result → [event] → наступний �
 | POST | `/:id/volunteer` | `{ chosenPlayerId? }` | гравець |
 | POST | `/:id/skip-discussion` | `{ vote? }` | живий гравець (голос); ведучий — миттєвий перехід |
 | POST | `/:id/extra-reveal` | `{ vote? }` | живий гравець |
+| POST | `/:id/pause` | `{ paused? }` | ведучий |
+| POST | `/:id/pause-vote` | `{ vote?, action? }` (`pause`\|`resume`) | живий гравець (без ведучого) |
 | POST | `/:id/start-voting` | — | ведучий |
 | POST | `/:id/next-phase` | — | ведучий |
 | POST | `/:id/timer` | `{ seconds }` (−3600…3600, ≠ 0) | ведучий |
@@ -172,7 +211,8 @@ discussion → reveal → voting → result → [event] → наступний �
 
 Клієнт → сервер (ack `{ success, data | error }`): `game:start`, `game:reveal { attribute? }`, `game:vote { targetId }`,
 `game:use-action-card { cardId, targetId?, secondTargetId?, attribute?, attributes? }`, `game:volunteer { chosenPlayerId? }`,
-`game:skip-discussion { vote? }`, `game:extra-reveal-vote { vote? }`,
+`game:skip-discussion { vote? }`, `game:extra-reveal-vote { vote? }`, `game:pause-timer { paused? }`,
+`game:pause-vote { vote?, action? }`,
 `game:start-voting`, `game:next-phase`, `game:adjust-timer { seconds }`, `game:trigger-event { eventId? }`, `game:finish`,
 `chat:send { content, channel? }`, `chat:history { channel? }`.
 
@@ -186,7 +226,10 @@ discussion → reveal → voting → result → [event] → наступний �
 | `game:timer-start` / `game:timer-end` | `{ phase, ends_at, seconds? }` / `{ phase, round }` |
 | `game:attribute-revealed` | `{ player_id, attribute, value, mode }` |
 | `game:discussion-votes` | `{ round, open, eligible, needed, skip: { votes, needed }, extra_reveal: { votes, needed, used } }` |
-| `game:extra-reveal-activated` | `{ round, limit }` |
+| `game:extra-reveal-activated` | `{ round, limit, added_seconds, timer_ends_at }` |
+| `game:timer-paused` | `{ phase, round, remaining_ms, auto_resume_at }` |
+| `game:timer-resumed` | `{ phase, round, ends_at, remaining_ms }` |
+| `game:pause-votes` | `{ round, phase, open, action, votes, needed }` |
 | `game:vote-cast` | `{ voter_id, target_id \| null, changed, voted, total }` |
 | `game:action-card-used` | `{ player_id, player_card_id, card, target_id, result, round, phase }` |
 | `game:action-card-result` | `{ player_card_id, result }` — лише власнику |

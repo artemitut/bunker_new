@@ -15,10 +15,13 @@ const voting = require('./voting');
 const events = require('./events');
 const actionCards = require('./actionCards');
 const discussionVotes = require('./discussionVotes');
+const pause = require('./pause');
 
 /**
  * Автомат станів раунду (розділ 5.2):
- *   discussion → (reveal) → voting → result → [event] → наступний раунд / finished
+ *   discussion → voting → result → [event] → наступний раунд / finished
+ * Перед голосуванням сервер автоматично відкриває випадкові характеристики тим, хто не виконав норму раунду.
+ * Фаза reveal лишається лише для сумісності зі станами, збереженими старішими версіями.
  * Без ведучого переходи робить сервер за таймерами й умовами; з ведучим таймер лише сигналізує
  * (game:timer-end), а фази перемикає ведучий.
  */
@@ -54,8 +57,9 @@ async function enterPhase(ctx, phase, { seconds } = {}) {
   ctx.lobby.status = phase === 'voting' ? 'voting' : 'playing';
   ctx.lobby.timer_ends_at = endsAt;
   ctx.gs.timer_expired = false;
-  // Голоси «пропустити обговорення» / «додаткове розкриття» діють лише в межах однієї фази
+  // Голоси «пропустити обговорення» / «додаткове розкриття» і пауза діють лише в межах однієї фази
   discussionVotes.reset(ctx);
+  pause.clearOnPhaseChange(ctx);
 
   const round = await currentRoundRow(ctx);
   if (round) {
@@ -208,6 +212,7 @@ async function eliminatePlayer(ctx, player, { reason = 'vote', votes = 0 } = {})
   player.revealed_attributes = [...CHARACTER_ATTRIBUTES];
   await player.save({ transaction: ctx.transaction, fields: ['status', 'eliminated_in_round', 'revealed_attributes'] });
   discussionVotes.removePlayer(ctx, player.id);
+  pause.removePlayer(ctx, player.id);
 
   const { characterSnapshot } = require('../characterService');
   ctx.emit('game:player-eliminated', {
@@ -286,6 +291,8 @@ async function finishGame(ctx, reason = 'completed', { messageKey } = {}) {
   ctx.lobby.phase = 'finished';
   ctx.lobby.finished_at = new Date();
   ctx.lobby.timer_ends_at = null;
+  ctx.gs.pause = null;
+  ctx.gs.pause_votes = null;
   ctx.gs.winners = winners.map((p) => p.id);
   ctx.gs.finish_reason = reason;
   ctx.gs.voluntary_exit = null;
@@ -308,8 +315,8 @@ async function finishGame(ctx, reason = 'completed', { messageKey } = {}) {
 async function advance(ctx) {
   switch (ctx.lobby.phase) {
     case 'discussion':
-      if (reveal.pendingRevealers(ctx).length) await enterPhase(ctx, 'reveal');
-      else await toVoting(ctx);
+      // toVoting спершу відкриває випадкові характеристики тим, хто не виконав норму раунду
+      await toVoting(ctx);
       return;
     case 'reveal':
       await toVoting(ctx);
@@ -353,7 +360,16 @@ function emitDiscussionVotes(ctx) {
 async function applyDiscussionVotes(ctx) {
   if (ctx.lobby.status === 'finished' || ctx.lobby.phase !== 'discussion') return false;
   const { extraActivated, skip } = await discussionVotes.checkThresholds(ctx);
-  if (extraActivated) ctx.emit('game:extra-reveal-activated', { round: ctx.round, limit: reveal.revealLimit(ctx) });
+  if (extraActivated) {
+    // Норма розкриттів зросла до 2 — додаємо час на обговорення (на паузі — до збереженого залишку)
+    pause.shiftTimer(ctx, discussionVotes.EXTRA_REVEAL_BONUS_SECONDS * 1000);
+    ctx.emit('game:extra-reveal-activated', {
+      round: ctx.round,
+      limit: reveal.revealLimit(ctx),
+      added_seconds: discussionVotes.EXTRA_REVEAL_BONUS_SECONDS,
+      timer_ends_at: ctx.lobby.timer_ends_at ? new Date(ctx.lobby.timer_ends_at).toISOString() : null,
+    });
+  }
   if (!skip) return false;
   // Новий таймер голосування замінює таймер обговорення (timerService.schedule очищає попередній),
   // а застаріле спрацювання таймера обговорення onTimer ігнорує за фазою й часом
@@ -366,6 +382,8 @@ async function autoProgress(ctx) {
   if (ctx.lobby.status === 'finished') return;
   if (ctx.lobby.phase === 'discussion' && (await applyDiscussionVotes(ctx))) return;
   if (!isAuto(ctx)) return;
+  // Склад змінився (вибув / відключився гравець) — поріг голосів за паузу перевіряємо повторно
+  if (pause.PAUSABLE_PHASES.includes(ctx.lobby.phase)) await pause.applyVotes(ctx);
   if (ctx.lobby.phase === 'reveal' && !reveal.pendingRevealers(ctx).length) {
     await toVoting(ctx);
   } else if (ctx.lobby.phase === 'voting' && (await voting.allVoted(ctx))) {
@@ -393,6 +411,11 @@ async function onTimer(lobbyId, phase, endsAtIso) {
   await runGame(lobbyId, async (ctx) => {
     if (ctx.lobby.phase !== phase) return;
     if (!ctx.lobby.timer_ends_at || new Date(ctx.lobby.timer_ends_at).toISOString() !== endsAtIso) return;
+    // На паузі timer_ends_at — дедлайн запобіжника: знімаємо паузу, фазу не завершуємо
+    if (pause.isPaused(ctx.gs)) {
+      await pause.resume(ctx, { messageKey: 'chat.system.timer_auto_resumed', params: { minutes: Math.round(pause.AUTO_RESUME_MS / 60000) } });
+      return;
+    }
     ctx.emit('game:timer-end', { phase, round: ctx.round });
     if (!isAuto(ctx)) {
       ctx.gs.timer_expired = true;
@@ -468,10 +491,55 @@ async function volunteer(user, lobbyId, { chosenPlayerId } = {}) {
   });
 }
 
+/** Достроковий перехід до голосування заборонено, доки хтось із живих не виконав норму розкриттів. */
+function assertRevealsDone(ctx) {
+  const pending = reveal.pendingRevealers(ctx);
+  if (pending.length) {
+    throw new AppError(409, 'errors.reveals_pending', { count: pending.length, players: pending.map((p) => p.nickname).join(', ') });
+  }
+}
+
+/**
+ * Пауза таймера ведучим (game:pause-timer { paused? }): discussion / voting.
+ * paused: true — поставити, false — зняти, без значення — перемкнути.
+ */
+async function hostPause(user, lobbyId, paused) {
+  return runGame(lobbyId, async (ctx) => {
+    const host = requireGameHost(ctx, user);
+    if (!pause.PAUSABLE_PHASES.includes(ctx.lobby.phase)) throw new AppError(409, 'errors.wrong_phase');
+    const target = typeof paused === 'boolean' ? paused : !pause.isPaused(ctx.gs);
+    if (target) await pause.pause(ctx, { by: host.id, messageKey: 'chat.system.host_paused' });
+    else await pause.resume(ctx, { messageKey: 'chat.system.host_resumed' });
+    return { phase: ctx.lobby.phase, ...pause.publicState(ctx.gs, ctx.lobby), timer_ends_at: ctx.lobby.timer_ends_at };
+  });
+}
+
+/**
+ * Голос живого гравця за паузу / продовження (game:pause-vote { vote? }); лише без ведучого.
+ * Щойно набрано більшість — пауза ставиться або знімається, голоси скидаються.
+ */
+async function votePause(user, lobbyId, value, action) {
+  return runGame(lobbyId, async (ctx) => {
+    const player = actorOf(ctx, user);
+    if (!isAuto(ctx)) throw new AppError(403, ctx.isGameHost(player) ? 'errors.use_host_pause' : 'errors.host_controls_pause');
+    // Клієнт голосував за «паузу», а гру тим часом уже поставили на паузу (чи навпаки) — голос не переносимо
+    const current = pause.isPaused(ctx.gs) ? 'resume' : 'pause';
+    if (action && action !== current) {
+      return { voted: false, changed: null, stale: true, phase: ctx.lobby.phase, ...pause.publicState(ctx.gs, ctx.lobby), votes: pause.summary(ctx, player.id) };
+    }
+    const { voted } = pause.castVote(ctx, player, value);
+    const changed = await pause.applyVotes(ctx);
+    const summary = pause.summary(ctx, player.id);
+    ctx.emit('game:pause-votes', { round: ctx.round, phase: ctx.lobby.phase, action: summary.action, votes: summary.votes, needed: summary.needed });
+    return { voted: changed ? false : voted, changed, phase: ctx.lobby.phase, ...pause.publicState(ctx.gs, ctx.lobby), votes: summary };
+  });
+}
+
 async function hostStartVoting(user, lobbyId) {
   return runGame(lobbyId, async (ctx) => {
     requireGameHost(ctx, user);
     if (!['discussion', 'reveal'].includes(ctx.lobby.phase)) throw new AppError(409, 'errors.wrong_phase');
+    if (ctx.lobby.phase === 'discussion') assertRevealsDone(ctx);
     await ctx.message('chat.system.host_started_voting');
     await toVoting(ctx);
     return { phase: ctx.lobby.phase };
@@ -489,6 +557,7 @@ async function voteDiscussion(user, lobbyId, kind, value) {
     const player = actorOf(ctx, user);
     if (kind === discussionVotes.KINDS.skip && ctx.isGameHost(player)) {
       if (ctx.lobby.phase !== 'discussion') throw new AppError(409, 'errors.wrong_phase');
+      assertRevealsDone(ctx);
       await ctx.message('chat.system.host_skipped_discussion');
       await toVoting(ctx);
       return { skipped: true, phase: ctx.lobby.phase };
@@ -526,15 +595,13 @@ async function hostAdjustTimer(user, lobbyId, seconds) {
     if (!Number.isInteger(delta) || delta === 0 || Math.abs(delta) > 3600) {
       throw new AppError(422, 'errors.validation', [{ field: 'seconds', code: 'validation.seconds' }]);
     }
-    const base = ctx.lobby.timer_ends_at ? new Date(ctx.lobby.timer_ends_at).getTime() : Date.now();
-    const endsAt = new Date(Math.max(Date.now() + 5000, Math.max(base, Date.now()) + delta * 1000));
-    ctx.lobby.timer_ends_at = endsAt;
-    ctx.gs.timer_expired = false;
-    const phase = ctx.lobby.phase;
-    ctx.emit('game:timer-start', { phase, ends_at: endsAt.toISOString(), adjusted_by: delta });
-    ctx.after(() => timerService.schedule(lobbyId, phase, endsAt));
+    // На паузі змінюється збережений залишок, інакше — timer_ends_at (не менше 5 с до кінця фази)
+    pause.shiftTimer(ctx, delta * 1000, { minRemainingMs: 5000 });
     await ctx.message(delta > 0 ? 'chat.system.timer_extended' : 'chat.system.timer_shortened', { seconds: Math.abs(delta) });
-    return { timer_ends_at: endsAt.toISOString() };
+    return {
+      timer_ends_at: ctx.lobby.timer_ends_at ? new Date(ctx.lobby.timer_ends_at).toISOString() : null,
+      ...pause.publicState(ctx.gs, ctx.lobby),
+    };
   });
 }
 
@@ -600,6 +667,8 @@ module.exports = {
   useActionCard,
   volunteer,
   voteDiscussion,
+  hostPause,
+  votePause,
   hostStartVoting,
   hostNextPhase,
   hostAdjustTimer,

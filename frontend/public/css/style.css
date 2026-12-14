@@ -676,6 +676,26 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 body.is-spectator .player-card__actions,
 body.is-spectator .attr__reveal { display: none; }
 
+.pause-badge {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(242, 193, 78, 0.18);
+  border: 1px solid #f2c14e;
+  color: #ffe08f;
+  letter-spacing: 0.08em;
+  animation: pause-pulse 1.6s ease-in-out infinite;
+}
+.pause-badge small { letter-spacing: 0; color: var(--text-muted); }
+.timer.is-paused .timer__progress { stroke: #f2c14e; }
+.timer.is-paused .timer__value { color: #ffe08f; }
+#btn-pause-vote[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+@keyframes pause-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.65; } }
+@media (prefers-reduced-motion: reduce) { .pause-badge { animation: none; } }
+
 .discussion-votes { margin-bottom: var(--gap); }
 .discussion-votes__actions { display: flex; flex-wrap: wrap; gap: 12px; }
 .discussion-votes__item { flex: 1 1 240px; display: grid; gap: 4px; align-content: start; }

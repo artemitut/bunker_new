@@ -11,6 +11,7 @@ const revealService = require('./game/reveal');
 const actionCardRegistry = require('./game/actionCards');
 const discussionVotes = require('./game/discussionVotes');
 const lobbySettings = require('./lobbySettings');
+const pauseService = require('./game/pause');
 
 const { Lobby, Player, User, PlayerCharacter, PlayerActionCard, Vote } = models;
 
@@ -147,13 +148,19 @@ async function loadLobbyBundle(lobbyId, { transaction } = {}) {
 }
 
 /** Легкий контекст лише для читання game_state (модифікатори, порядок розкриття). */
-function readContext(lobby) {
+function readContext(lobby, players = []) {
+  const isGameHost = (player) => Boolean(lobby.has_host && player.is_host);
   return {
     lobby,
+    lobbyId: lobby.id,
     gs: JSON.parse(JSON.stringify(lobby.game_state || {})),
     get round() {
       return lobby.current_round;
     },
+    isGameHost,
+    // Ті самі визначення, що й у GameContext: живі = active + disconnected, без ведучого
+    alive: () => players.filter((p) => ['active', 'disconnected'].includes(p.status) && !isGameHost(p)),
+    active: () => players.filter((p) => p.status === 'active' && !isGameHost(p)),
   };
 }
 
@@ -199,7 +206,7 @@ function buildVoteState(bundle, me, rctx) {
 async function buildState(bundle, viewerUserId, { transaction, includeChat = false } = {}) {
   const { lobby, players, charactersByPlayer } = bundle;
   const inGame = IN_GAME_STATUSES.includes(lobby.status) || lobby.status === 'finished';
-  const rctx = readContext(lobby);
+  const rctx = readContext(lobby, players);
   const settings = await settingsService.getLobbySettings(lobby);
   const me = players.find((player) => player.user_id === viewerUserId) || null;
   const gameState = lobby.game_state || {};
@@ -225,6 +232,9 @@ async function buildState(bundle, viewerUserId, { transaction, includeChat = fal
       can_reveal: Boolean(isPlaying && me.status === 'active' && ['discussion', 'reveal'].includes(lobby.phase)
         && revealService.canReveal(rctx, me)),
       hidden_attributes: isPlaying ? revealService.hiddenAttributes(rctx, me) : [],
+      // Обов'язкова норма розкриттів раунду (1, або 2 після додаткового відкриття) і скільки ще бракує
+      required_reveals_this_round: isPlaying ? revealService.requiredReveals(rctx, me) : 0,
+      missing_reveals: isPlaying ? revealService.missingReveals(rctx, me) : 0,
       next_reveal: isPlaying ? revealService.nextReveal(rctx, me) : null,
       blocked,
       action_cards: actionCards.map((card) => ({
@@ -288,6 +298,15 @@ async function buildState(bundle, viewerUserId, { transaction, includeChat = fal
           ),
           extra_reveal_used_this_round: discussionVotes.extraRevealUsed(gameState, lobby.current_round),
           reveal_limit: revealService.revealLimit(rctx),
+          // Хто ще не виконав норму розкриттів: доки вона не виконана, достроковий перехід до голосування заблоковано
+          reveals_pending_count: IN_GAME_STATUSES.includes(lobby.status) ? revealService.pendingRevealers(rctx).length : 0,
+          // Пауза таймера (discussion / voting); isPaused / pausedRemainingMs — camelCase-псевдоніми тих самих полів
+          ...pauseService.publicState(gameState, lobby),
+          isPaused: pauseService.publicState(gameState, lobby).is_paused,
+          pausedRemainingMs: pauseService.publicState(gameState, lobby).paused_remaining_ms,
+          pause_votes: IN_GAME_STATUSES.includes(lobby.status)
+            ? { ...pauseService.summary(rctx, me ? me.id : null), enabled: !lobby.has_host }
+            : null,
           // Журнал подій: лише ті, що вже спрацювали (подія бункера прихована до спрацювання)
           events: (gameState.event_log || []).map(({ outcome, ...entry }) => entry),
           winners: gameState.winners || null,

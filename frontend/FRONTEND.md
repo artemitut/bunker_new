@@ -21,14 +21,16 @@
 `game:start-voting`, `game:next-phase`, `game:use-action-card { cardId, targetId?, secondTargetId?, attribute?, attributes? }`,
 `game:volunteer`, `game:adjust-timer { seconds }`, `game:trigger-event { eventId? }`, `game:finish`,
 `game:skip-discussion { vote? }` (гравець — голос «До голосування (X/Y)», ведучий — миттєвий перехід),
-`game:extra-reveal-vote { vote? }`, `lobby:update-settings { settings }`, `chat:send { content, channel }`, `chat:history { channel }`.
+`game:extra-reveal-vote { vote? }`, `game:pause-timer { paused? }` (ведучий), `game:pause-vote { vote?, action }`, `lobby:update-settings { settings }`, `chat:send { content, channel }`, `chat:history { channel }`.
 
 Сервер → клієнт: `lobby:state` (джерело правди), `lobby:player-*`, `game:started`, `game:phase-changed`, `game:timer-start`,
 `game:timer-end`, `game:attribute-revealed`, `game:vote-cast`, `game:player-eliminated`, `game:action-card-used`, `game:event`,
-`game:new-round`, `game:finished`, `game:discussion-votes`, `game:extra-reveal-activated`, `chat:message`. Необов'язкові поля стану, які клієнт використовує, якщо вони є:
+`game:new-round`, `game:finished`, `game:discussion-votes`, `game:extra-reveal-activated`, `game:timer-paused`, `game:timer-resumed`, `game:pause-votes`, `chat:message`. Необов'язкові поля стану, які клієнт використовує, якщо вони є:
 `state.vote { voted, my_target_id, candidates, results, immune, verdict }`, `me.next_reveal`, `me.revealed_this_round`,
 `me.hidden_attributes`, `me.reveals_this_round`, `me.reveal_limit`, `me.can_reveal`, `state.game.discussion_votes`,
-`state.game.extra_reveal_used_this_round`,
+`state.game.extra_reveal_used_this_round`, `state.game.is_paused`, `state.game.paused_remaining_ms`,
+`state.game.pause_auto_resume_at`, `state.game.pause_votes`, `state.game.reveals_pending_count`,
+`me.required_reveals_this_round`, `me.missing_reveals`,
 `me.action_cards[].blocked`, `state.game.events`, `state.game.volunteer`, `state.chat { main, spectators }`.
 
 Блок «Налаштування гри» в лобі: для організатора (`state.settings_editor.can_edit`) це форма з межами з
@@ -41,3 +43,12 @@
 `Esc` або кліком поза вікном.
 
 Файли Етапу 1 `public/css/main.css` і `public/js/status.js` більше не потрібні (сторінку стану замінив SPA) — їх видалено.
+
+## Пауза й обов'язкові відкриття (v4)
+
+- Поки `game.is_paused`, біля таймера показується індикатор «ПАУЗА» з часом автовідновлення, локальний відлік
+  зупинено, а таймер показує збережений залишок (`paused_remaining_ms`).
+- Без ведучого в панелі фази є кнопка «Пауза для обговорення (X/Y)» / «Продовжити гру (X/Y)» (`#btn-pause-vote`).
+  У ведучого в панелі керування є кнопка «Пауза» / «Продовжити гру».
+- Кнопка «До голосування» та скіп ведучого вимкнені, поки `reveals_pending_count > 0`; підказка показує, скільки
+  гравців ще не відкрили характеристику, а в «Моєму персонажі» видно прогрес обов'язкової норми.

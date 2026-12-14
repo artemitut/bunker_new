@@ -43,6 +43,19 @@ const discussionVote = [
   body('vote').optional({ values: 'null' }).isBoolean({ strict: true }).withMessage('validation.vote_flag'),
 ];
 
+/** Пауза ведучим: paused = true / false; без значення — перемкнути. */
+const pauseTimer = [
+  lobbyId(),
+  body('paused').optional({ values: 'null' }).isBoolean({ strict: true }).withMessage('validation.pause_flag'),
+];
+
+/** Голос за паузу / продовження: vote? — як у discussionVote; action? — за що саме голосує клієнт. */
+const pauseVote = [
+  lobbyId(),
+  body('vote').optional({ values: 'null' }).isBoolean({ strict: true }).withMessage('validation.vote_flag'),
+  body('action').optional({ values: 'null' }).isIn(['pause', 'resume']).withMessage('validation.pause_action'),
+];
+
 const chatHistory = [lobbyId(), query('channel').optional().isIn(['main', 'spectators']).withMessage('validation.chat_channel')];
 
-module.exports = { byId, vote, reveal, actionCard, volunteer, timer, triggerEvent, discussionVote, chatSend, chatHistory };
+module.exports = { byId, vote, reveal, actionCard, volunteer, timer, triggerEvent, discussionVote, pauseTimer, pauseVote, chatSend, chatHistory };

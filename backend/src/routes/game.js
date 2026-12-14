@@ -53,6 +53,15 @@ router.post('/:id/extra-reveal', validate(rules.discussionVote), async (req, res
   ok(res, await engine.voteDiscussion(req.user, req.validated.id, 'extra', req.validated.vote));
 });
 
+// Пауза таймера discussion / voting: ведучий ставить і знімає, без ведучого — голосування більшістю
+router.post('/:id/pause', validate(rules.pauseTimer), async (req, res) => {
+  ok(res, await engine.hostPause(req.user, req.validated.id, req.validated.paused));
+});
+
+router.post('/:id/pause-vote', validate(rules.pauseVote), async (req, res) => {
+  ok(res, await engine.votePause(req.user, req.validated.id, req.validated.vote, req.validated.action));
+});
+
 router.post('/:id/volunteer', validate(rules.volunteer), async (req, res) => {
   ok(res, await engine.volunteer(req.user, req.validated.id, { chosenPlayerId: req.validated.chosenPlayerId }));
 });

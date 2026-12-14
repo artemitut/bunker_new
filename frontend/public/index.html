@@ -299,7 +299,13 @@
           </svg>
           <span class="timer__value" id="timer-value">—</span>
         </div>
+        <span class="pause-badge" id="pause-badge" role="status" aria-live="polite" hidden>
+          <span aria-hidden="true">⏸</span>
+          <strong data-i18n="game.pause.badge">ПАУЗА</strong>
+          <small id="pause-auto-resume"></small>
+        </span>
         <div class="phase-bar__actions">
+          <button type="button" class="btn" id="btn-pause-vote" aria-pressed="false" hidden></button>
           <button type="button" class="btn btn--accent" id="btn-open-vote" data-i18n="game.vote.button" hidden>Голосувати</button>
           <button type="button" class="btn btn--primary" id="btn-volunteer" data-i18n="game.volunteer.button" hidden>Вийти добровільно</button>
           <button type="button" class="btn" id="btn-open-cards" aria-haspopup="dialog">
@@ -332,6 +338,7 @@
       <section class="host-panel panel" id="host-panel" aria-labelledby="host-panel-title" hidden>
         <h2 id="host-panel-title" class="panel__title" data-i18n="game.host.panel_title">Панель ведучого</h2>
         <div class="host-panel__actions">
+          <button type="button" class="btn" data-host-action="pause" aria-pressed="false" data-i18n="game.pause.host_pause">Пауза</button>
           <button type="button" class="btn btn--accent" data-host-action="skip-discussion" data-i18n="game.host.skip_discussion">Перейти до голосування достроково</button>
           <button type="button" class="btn btn--accent" data-host-action="start-voting" data-i18n="game.host.start_voting">Почати голосування</button>
           <button type="button" class="btn" data-host-action="next-phase" data-i18n="game.host.next_phase">Наступна фаза</button>
