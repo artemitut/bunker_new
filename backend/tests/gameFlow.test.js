@@ -15,6 +15,8 @@
  *  7. Місткість бункера: мінімум 2 місця, floor(гравці / 2), узгодженість кількості раундів.
  *  8. Довідник карток дій GET /api/game/action-cards.
  *  9. Правила партії від організатора лобі: успадкування, права, валідація, скидання готовності, старт.
+ * 10. Події: кожна активна подія з БД має обробник і реально змінює гру; «Голос молоді» (подвійний голос
+ *     наймолодшого живого гравця) переживає перехід до наступного голосування й рахується як 2.
  *
  * Гра запускається в режимі «з ведучим» з довгими таймерами, тож фази перемикає тест через API ведучого
  * і результат детермінований (події вимкнено в налаштуваннях лобі).
@@ -413,16 +415,19 @@ describe('Місткість бункера', () => {
     const { handlers } = require('../src/services/game/events/handlers');
     const ctx = (capacity, initial) => ({
       gs: { bunker_capacity: capacity, initial_player_count: initial },
+      lobby: { phase: 'discussion', total_rounds: 0 },
+      round: 1,
       alive: () => [],
       message: async () => {},
     });
+    // Місткість уже на мінімумі: подія нічого не змінює, тож не застосовується («вхолосту» не оголошується)
     const shrink = ctx(2, 4);
-    expect(await handlers.capacity_change(shrink, { delta: -1, min_capacity: 1 })).toEqual({ capacity: 2 });
+    expect(await handlers.capacity_change(shrink, { delta: -1, min_capacity: 1 })).toEqual({ skipped: true });
     expect(shrink.gs.bunker_capacity).toBe(2);
     const big = ctx(5, 10);
-    expect(await handlers.capacity_change(big, { delta: -10, min_capacity: 0 })).toEqual({ capacity: 2 });
+    expect(await handlers.capacity_change(big, { delta: -10, min_capacity: 0 })).toMatchObject({ capacity: 2, previous: 5 });
     const grow = ctx(2, 4);
-    expect(await handlers.capacity_change(grow, { delta: 5 })).toEqual({ capacity: 3 });
+    expect(await handlers.capacity_change(grow, { delta: 5 })).toMatchObject({ capacity: 3 });
 
     const shrinking = await models.BunkerEvent.findAll({ where: { effect_type: 'capacity_change' } });
     shrinking.forEach((event) => {
@@ -638,6 +643,295 @@ describe('Авторозкриття по завершенні таймера о
     expect(keys.filter((k) => k === 'chat.system.auto_revealed')).toHaveLength(3);
     expect(keys.indexOf('chat.system.voting_started')).toBeGreaterThan(keys.lastIndexOf('chat.system.auto_revealed'));
   }, 10000);
+});
+
+// ───────────────────────── події: аудит і «Голос молоді» ─────────────────────────
+
+/** Призначає гравцеві картку характеристики за кодом (у транзакції ctx), як при генерації персонажа. */
+async function setAttributeCard(ctx, player, attribute, code, extraWhere = {}) {
+  const Model = models.CHARACTER_ATTRIBUTE_MODELS[attribute];
+  const where = code ? { code, ...extraWhere } : { is_active: true, ...extraWhere };
+  const card = await Model.findOne({ where, order: [['id', 'ASC']], transaction: ctx.transaction });
+  if (!card) throw new Error(`No ${attribute} card for ${JSON.stringify(where)}`);
+  const character = ctx.character(player.id);
+  character[models.PlayerCharacter.ATTRIBUTE_FOREIGN_KEYS[attribute]] = card.id;
+  character.snapshot = { ...character.snapshot, [attribute]: card.toSnapshot() };
+  character.changed('snapshot', true);
+  await character.save({ transaction: ctx.transaction });
+  return card;
+}
+
+async function revealFor(ctx, player, attributes) {
+  player.revealed_attributes = attributes;
+  await player.save({ transaction: ctx.transaction, fields: ['revealed_attributes'] });
+}
+
+/** Готує стан гри так, щоб подія мала на що подіяти (потрібна професія, навичка, хворий гравець тощо). */
+async function prepareForEvent(ctx, event) {
+  const data = event.effect_data || {};
+  const [first, second] = ctx.alive();
+  Object.assign(ctx.gs, {
+    bunker_capacity: 3,
+    pending_eliminations: 1,
+    force_revote: false,
+    cancel_elimination: false,
+    voluntary_exit: null,
+    event_counts: {},
+  });
+  for (const player of ctx.alive()) await revealFor(ctx, player, []);
+  switch (event.effect_type) {
+    case 'profession_bonus':
+      await setAttributeCard(ctx, first, 'profession', data.profession_codes[0]);
+      break;
+    case 'extra_vote':
+      if (data.selection === 'profession') await setAttributeCard(ctx, first, 'profession', data.profession_codes[0]);
+      break;
+    case 'skill_bonus': {
+      const codes = data.skill_source === 'disaster_required_skills' ? ctx.gs.disaster.required_skills : data.skill_codes;
+      await setAttributeCard(ctx, first, 'skill', codes[0]);
+      if (data.revealed_only) await revealFor(ctx, first, ['skill']);
+      break;
+    }
+    case 'health_change':
+      if (data.change === 'infect') {
+        await setAttributeCard(ctx, first, 'health', null, { is_contagious: true });
+        for (const player of ctx.alive().slice(1)) await setAttributeCard(ctx, player, 'health', null, { severity: 'healthy', is_contagious: false });
+      } else if (data.change === 'heal') {
+        await setAttributeCard(ctx, second, 'health', null, { severity: 'severe' });
+        await revealFor(ctx, second, ['health']);
+      } else {
+        for (const player of ctx.alive()) await setAttributeCard(ctx, player, 'health', null, { severity: 'mild' });
+      }
+      break;
+    default:
+      break;
+  }
+}
+
+/** Знімок усього, на що може вплинути подія. */
+async function effectSnapshot(ctx) {
+  const { event_log: log, event_counts: counts, ...gs } = ctx.gs;
+  const cards = await models.PlayerActionCard.count({
+    where: { player_id: ctx.players.map((p) => p.id) },
+    transaction: ctx.transaction,
+  });
+  const rumors = await models.ChatMessage.count({
+    where: { lobby_id: ctx.lobbyId, content: 'chat.system.rumor' },
+    transaction: ctx.transaction,
+  });
+  return JSON.stringify({
+    gs,
+    total_rounds: ctx.lobby.total_rounds,
+    characters: [...ctx.characters.values()].map((c) => ({ id: c.player_id, snapshot: c.snapshot, age: c.age })),
+    revealed: ctx.players.map((p) => [p.id, p.revealed_attributes]),
+    cards,
+    rumors,
+  });
+}
+
+describe('Аудит подій: кожна подія має обробник і реально змінює гру', () => {
+  const { runGame } = require('../src/services/game/context');
+  const events = require('../src/services/game/events');
+  const { EVENT_EFFECT_TYPES } = require('../src/utils/constants');
+  let host;
+  let players;
+  let lobbyId;
+
+  beforeAll(async () => {
+    host = await guest(`AuH_${RUN}`.slice(0, 20));
+    players = [];
+    for (let i = 0; i < 6; i += 1) players.push(await guest(`Au${i}_${RUN}`.slice(0, 20)));
+    const created = await post(host, '/api/lobby', { name: `Audit ${RUN}`, max_players: 8, has_host: true });
+    lobbyId = created.body.data.lobby.id;
+    await models.Lobby.update({ settings: LOBBY_SETTINGS }, { where: { id: lobbyId } });
+    for (const p of players) expect((await post(p, `/api/lobby/${lobbyId}/join`)).status).toBe(200);
+    for (const p of players) expect((await post(p, `/api/lobby/${lobbyId}/ready`, { ready: true })).status).toBe(200);
+    expect((await post(host, `/api/lobby/${lobbyId}/start`)).status).toBe(200);
+  });
+
+  test('кожен effect_type має зареєстрований обробник; дубль «Нестача кисню» прибрано', async () => {
+    expect([...events.SUPPORTED_EFFECT_TYPES].sort()).toEqual([...EVENT_EFFECT_TYPES].sort());
+    const all = [
+      ...(await models.GameEvent.findAll({ where: { is_active: true } })),
+      ...(await models.BunkerEvent.findAll({ where: { is_active: true } })),
+    ];
+    expect(all.length).toBeGreaterThanOrEqual(39);
+    all.forEach((event) => expect(events.SUPPORTED_EFFECT_TYPES).toContain(event.effect_type));
+    expect(await models.GameEvent.count({ where: { code: 'oxygen_shortage' } })).toBe(0);
+
+    // Коди професій і навичок у подіях існують у довідниках (інакше подія ніколи б не спрацювала)
+    const professions = new Set((await models.Profession.findAll()).map((row) => row.code));
+    const skills = new Set((await models.Skill.findAll()).map((row) => row.code));
+    all.forEach((event) => {
+      const data = event.effect_data || {};
+      (data.profession_codes || []).forEach((code) => expect(professions).toContain(code));
+      (data.skill_codes || []).forEach((code) => expect(skills).toContain(code));
+    });
+  });
+
+  test('кожна активна подія з БД застосовується без помилок і змінює стан гри', async () => {
+    const all = [
+      ...(await models.GameEvent.findAll({ where: { is_active: true }, order: [['id', 'ASC']] })).map((e) => ['game', e]),
+      ...(await models.BunkerEvent.findAll({ where: { is_active: true }, order: [['id', 'ASC']] })).map((e) => ['bunker', e]),
+    ];
+    const failures = [];
+    for (const [kind, event] of all) {
+      try {
+        await runGame(lobbyId, async (ctx) => {
+          await prepareForEvent(ctx, event);
+          const before = await effectSnapshot(ctx);
+          const entry = await events.applyEvent(ctx, kind, event.toSnapshot(), { source: 'host' });
+          if (!entry) throw new Error('not applied (skipped)');
+          const after = await effectSnapshot(ctx);
+          if (before === after) throw new Error('no effect on game state');
+        });
+      } catch (err) {
+        failures.push(`${kind}:${event.code} (${event.effect_type}) — ${err.message}`);
+      }
+    }
+    expect(failures).toEqual([]);
+  }, 60000);
+
+  test('подія, яка нічого не змінила б, не оголошується; ведучий отримує 409 event_not_applicable', async () => {
+    await runGame(lobbyId, async (ctx) => {
+      ctx.gs.pending_eliminations = 2;
+      ctx.gs.event_counts = {};
+    });
+    const crisis = await models.GameEvent.findOne({ where: { code: 'resource_crisis' } });
+    const before = (await systemKeys(players[0], lobbyId)).length;
+    const res = await post(host, `/api/game/${lobbyId}/event`, { eventId: crisis.id });
+    expect(res.status).toBe(409);
+    expect(res.body.error.code).toBe('errors.event_not_applicable');
+    expect((await systemKeys(players[0], lobbyId)).length).toBe(before);
+  });
+});
+
+describe('Подія «Голос молоді»: подвійний голос наймолодшого живого гравця', () => {
+  const { runGame } = require('../src/services/game/context');
+  const events = require('../src/services/game/events');
+  const attrs = require('../src/services/game/attributes');
+  const mods = require('../src/services/game/modifiers');
+  let host;
+  let players;
+  let lobbyId;
+  const pid = {};
+
+  beforeAll(async () => {
+    host = await guest(`YuH_${RUN}`.slice(0, 20));
+    players = [];
+    for (let i = 0; i < 4; i += 1) players.push(await guest(`Yu${i}_${RUN}`.slice(0, 20)));
+    const created = await post(host, '/api/lobby', { name: `Youth ${RUN}`, max_players: 6, has_host: true });
+    lobbyId = created.body.data.lobby.id;
+    await models.Lobby.update({ settings: LOBBY_SETTINGS }, { where: { id: lobbyId } });
+    for (const p of players) expect((await post(p, `/api/lobby/${lobbyId}/join`)).status).toBe(200);
+    for (const p of players) expect((await post(p, `/api/lobby/${lobbyId}/ready`, { ready: true })).status).toBe(200);
+    expect((await post(host, `/api/lobby/${lobbyId}/start`)).status).toBe(200);
+    for (const [i, p] of players.entries()) pid[i] = (await myCharacter(p, lobbyId)).player_id;
+    // Вік: P3 — наймолодший (18), але його виключать у раунді 1; P1 — 19 (наступний), P0 — 45, P2 — 33
+    const ages = { 0: 45, 1: 19, 2: 33, 3: 18 };
+    for (const [i, age] of Object.entries(ages)) {
+      await models.PlayerCharacter.update({ age }, { where: { player_id: pid[i] } });
+    }
+  });
+
+  test('вік читається з поля age або з тексту біології будь-якою мовою', () => {
+    expect(attrs.ageOf({ age: 31, snapshot: {} })).toBe(31);
+    expect(attrs.ageOf({ age: null, snapshot: { biology: { name_uk: 'Жінка, бісексуальна, 23' } } })).toBe(23);
+    expect(attrs.ageOf({ age: null, snapshot: { biology: { name_uk: '', name_en: 'Man, heterosexual, 67' } } })).toBe(67);
+    expect(attrs.ageOf({ age: undefined, snapshot: { biology: { name_de: 'Frau, heterosexuell, 41 Jahre' } } })).toBe(41);
+    expect(attrs.ageOf({ age: null, snapshot: { biology: { name_uk: 'Чоловік, молодий' } } })).toBeNull();
+  });
+
+  test('при однаковому мінімальному віці бонус отримує один із наймолодших випадково', async () => {
+    const { handlers } = require('../src/services/game/events/handlers');
+    const chosen = new Set();
+    for (let i = 0; i < 40 && chosen.size < 2; i += 1) {
+      const players4 = [1, 2, 3].map((id) => ({ id, nickname: `N${id}`, revealed_attributes: [] }));
+      const ages = { 1: 20, 2: 20, 3: 50 };
+      const ctx = {
+        gs: {},
+        round: 1,
+        lobby: { phase: 'voting' },
+        alive: () => players4,
+        character: (id) => ({ age: ages[id], snapshot: {} }),
+        message: async () => {},
+      };
+      const outcome = await handlers.extra_vote(ctx, { selection: 'youngest_active', extra_weight: 1 }, { code: 'youth_council' });
+      expect(outcome.players).toHaveLength(1);
+      expect([1, 2]).toContain(outcome.players[0]);
+      expect(mods.voteMod(ctx, 'extra', outcome.players[0])).toBe(1);
+      chosen.add(outcome.players[0]);
+    }
+    expect(chosen.size).toBe(2);
+    // Переголосування без збереження ефектів карток не знімає бонус події
+    const ctx = { gs: {}, round: 1, lobby: { phase: 'voting' } };
+    mods.setVoteMod(ctx, 'extra', 7, 1, 1, { source: 'event' });
+    mods.setVoteMod(ctx, 'multiplier', 7, 2, 1);
+    mods.resetVoteActionEffects(ctx);
+    expect(mods.voteMod(ctx, 'extra', 7)).toBe(1);
+    expect(mods.voteMod(ctx, 'multiplier', 7)).toBeUndefined();
+  });
+
+  test('бонус між раундами переживає перехід до наступного VOTING, голос рахується як 2 і після голосування зникає', async () => {
+    // Раунд 1: усі відкривають, P3 виключають
+    await completeReveals(players, lobbyId);
+    expect((await post(host, `/api/game/${lobbyId}/start-voting`)).status).toBe(200);
+    expect((await post(players[0], `/api/game/${lobbyId}/vote`, { targetId: pid[3] })).status).toBe(200);
+    expect((await post(players[1], `/api/game/${lobbyId}/vote`, { targetId: pid[3] })).status).toBe(200);
+    expect((await post(players[2], `/api/game/${lobbyId}/vote`, { targetId: pid[3] })).status).toBe(200);
+    expect((await post(players[3], `/api/game/${lobbyId}/vote`, { targetId: pid[0] })).status).toBe(200);
+    expect((await post(host, `/api/game/${lobbyId}/next-phase`)).status).toBe(200);
+    expect((await lobbyState(host, lobbyId)).lobby.phase).toBe('result');
+
+    // Подія між раундами (фаза result, вердикт ще не застосовано): P3 найменший за віком, але покидає бункер
+    const youth = await models.BunkerEvent.findOne({ where: { code: 'youth_council' } });
+    expect(youth).not.toBeNull();
+    const entry = await runGame(lobbyId, (ctx) => events.applyEvent(ctx, 'bunker', youth.toSnapshot(), { source: 'auto', trigger: 'round_end' }));
+    expect(entry).not.toBeNull();
+    expect(entry.outcome.players).toEqual([pid[1]]);
+    expect(entry.outcome.until_round).toBe(2);
+
+    const messages = (await request(app).get(`/api/game/${lobbyId}/chat?channel=main`).set(auth(players[0].token))).body.data.messages;
+    const granted = messages.filter((m) => m.content === 'chat.system.extra_vote_granted_next');
+    expect(granted).toHaveLength(1);
+    expect(granted[0].metadata.params || granted[0].params || {}).toMatchObject({ votes: 2 });
+    const eventIndex = messages.findIndex((m) => m.content === 'chat.system.bunker_event_triggered');
+    expect(eventIndex).toBeGreaterThan(-1);
+    expect(messages.indexOf(granted[0])).toBeGreaterThan(eventIndex);
+
+    // result → раунд 2 (обговорення): бонус не скинуто
+    expect((await post(host, `/api/game/${lobbyId}/next-phase`)).status).toBe(200);
+    let state = await lobbyState(players[1], lobbyId);
+    expect(state.lobby.current_round).toBe(2);
+    expect(state.lobby.phase).toBe('discussion');
+    expect(state.game.vote_bonuses).toEqual([expect.objectContaining({ player_id: pid[1], weight: 2, until_round: 2, event: 'youth_council' })]);
+    expect(state.me.vote_bonus).toMatchObject({ player_id: pid[1], weight: 2 });
+    expect(state.me.vote_weight).toBe(2);
+    expect((await lobbyState(players[0], lobbyId)).me.vote_weight).toBe(1);
+
+    // Раунд 2: VOTING — голос P1 важить 2
+    await completeReveals(players.slice(0, 3), lobbyId);
+    expect((await post(host, `/api/game/${lobbyId}/start-voting`)).status).toBe(200);
+    state = await lobbyState(players[1], lobbyId);
+    expect(state.lobby.phase).toBe('voting');
+    expect(state.me.vote_weight).toBe(2);
+    expect((await post(players[1], `/api/game/${lobbyId}/vote`, { targetId: pid[0] })).status).toBe(200);
+    expect((await post(players[0], `/api/game/${lobbyId}/vote`, { targetId: pid[2] })).status).toBe(200);
+    expect((await post(players[2], `/api/game/${lobbyId}/vote`, { targetId: pid[1] })).status).toBe(200);
+    expect((await post(host, `/api/game/${lobbyId}/next-phase`)).status).toBe(200);
+    state = await lobbyState(host, lobbyId);
+    expect(state.lobby.phase).toBe('result');
+    const totals = totalsOf(state.vote);
+    expect(totals[pid[0]]).toBe(2);
+    expect(totals[pid[2]]).toBe(1);
+    expect(totals[pid[1]]).toBe(1);
+    expect(state.vote.verdict.eliminate).toEqual([pid[0]]);
+
+    // Після голосування бонус прибрано
+    expect((await post(host, `/api/game/${lobbyId}/next-phase`)).status).toBe(200);
+    const lobby = await models.Lobby.findByPk(lobbyId);
+    expect(((lobby.game_state.vote_mods || {}).extra || {})[pid[1]]).toBeUndefined();
+  });
 });
 
 describe('Ігровий процес (режим з ведучим)', () => {

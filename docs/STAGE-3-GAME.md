@@ -165,7 +165,58 @@ discussion → voting → result → [event] → наступний раунд /
   `capacity_change`, `grant_action_card`, `health_change`, `announcement`.
 - Кожна подія потрапляє в `lobbies.game_state.event_log`, у `game_rounds.vote_results.events` (ігрова — також у
   `game_rounds.event_id` / `event_snapshot`), у чат (`chat.system.event_triggered` / `bunker_event_triggered`) і в
-  `game:event`.
+  `game:event`. Повідомлення ефекту (хто отримав голос, імунітет тощо) йдуть у чаті одразу після оголошення події.
+
+### Жодна подія не працює «вхолосту» (аудит v5)
+
+- Кожен `effect_type` з `EVENT_EFFECT_TYPES` має обробник (`events.SUPPORTED_EFFECT_TYPES`), а адмінка не дає
+  зберегти інший тип. Коди професій і навичок у `effect_data` звірено з довідниками.
+- Якщо обробник нічого не змінив би, він повертає `{ skipped: true }`. Тоді подія не оголошується, не потрапляє
+  в журнал і не зараховується в `max_times_per_game`. Таке буває, коли немає гравця з потрібною професією чи
+  навичкою, місткість уже на межі, вікно «Доброволець» уже відкрите, переголосування вже заплановане,
+  характеристику вже відкрили всі, усі вже здорові або заражені, тощо.
+- Випадкова подія між раундами або з картки `random_event` у такому разі замінюється іншою з пулу.
+  Ведучий, який обрав конкретну подію, отримує `409 errors.event_not_applicable { event }`.
+- Ефекти, видані між раундами (фази `result` / `event` або раунд без голосування), діють у наступному раунді.
+  Гравців, яких зараз виключать за вердиктом, бонуси не стосуються.
+
+| effect_type | Що робить | Деталі |
+| --- | --- | --- |
+| `profession_bonus` / `skill_bonus` | Імунітет гравцям із професією / навичкою | Чат `event_immunity_granted` для кожного; `skill_source: disaster_required_skills` бере навички катастрофи |
+| `extra_vote` | Додатковий голос | `selection`: `youngest_active`, `oldest_active`, `profession` або випадковий гравець; див. нижче |
+| `cancel_elimination` | Скасування виключення | Вердикт, який ще не застосовано (`vote_end`, фаза result), інакше найближче голосування |
+| `double_elimination` | Двоє покидають бункер | Лише якщо після цього лишиться щонайменше `min_remaining_rounds` зайвих |
+| `voluntary_exit` | Вікно «Доброволець» | Вікно з картки закривається з початком голосування |
+| `revote` | Переголосування | На `vote_end` одразу, інакше в найближчому голосуванні |
+| `reveal_attribute_all` | Примусове розкриття характеристики всім | Лише тим, у кого вона ще закрита |
+| `shuffle_attribute` | Обмін характеристикою між двома гравцями | Пара з різними картками; чат `event_attribute_swapped`, відкриті значення оновлюються в усіх |
+| `timer_modifier` | Зміна тривалості фаз | Подія з картки або від ведучого посеред фази змінює й поточний таймер |
+| `capacity_change` | ±місця в бункері | Не нижче 2 і не вище «учасники − 1»; `total_rounds` перераховується |
+| `grant_action_card` | Нова картка дій | Випадковому або всім активним гравцям |
+| `health_change` | Погіршення, лікування, зараження | Лише тим, кому це щось змінить. Постраждалим особисто приходить `game:event-personal { text }` (`announcement_*`). Відкрите здоров'я оновлюється в усіх |
+| `announcement` | Анонімна чутка зі справжнім значенням закритої характеристики | Якщо потрібна вже відкрита в усіх, береться інша закрита |
+
+Ігрову подію `oxygen_shortage` («Нестача кисню») видалено: вона дослівно дублювала `resource_crisis`.
+Із наявних БД її прибирає міграція `20261214000003-events-audit.js`. Посилання в `game_rounds.event_id` стають
+`NULL`, а знімок події лишається в `event_snapshot`.
+
+### Подвійний голос наймолодшого («Голос молоді», `youth_council`)
+
+- Вік береться з `player_characters.age`. Це число, яке на старті обирається в межах `age_min..age_max` біології.
+  Якщо його немає, вік шукається як число в назві біології будь-якою мовою. Сервер знає вік і тоді, коли біологію
+  ще не відкрито.
+- Кандидати — живі гравці (`active` + `disconnected`), крім тих, кого зараз виключать за вердиктом. Якщо
+  наймолодших із однаковим віком кілька, бонус отримує один із них випадково. Так само працює `elder_council`
+  для найстаршого.
+- Бонус зберігається в `game_state.vote_mods.extra[playerId] = { value, until_round, source: 'event', event }`.
+  Подія, що спрацювала між раундами, діє в голосуванні наступного раунду: `until_round = round + 1`, і бонус
+  переживає `EVENT → DISCUSSION → VOTING`. Переголосування в тому ж раунді бонус не скидає, навіть якщо скидаються
+  ефекти карток. Бонус прибирається після застосування вердикту (`modifiers.clearSpentVoteBonuses`).
+- Сповіщення в чаті: `chat.system.extra_vote_granted { nickname, votes }` (у цьому голосуванні) або
+  `extra_vote_granted_next` (у наступному).
+- У `lobby:state` є `game.vote_bonuses [{ player_id, extra, weight, until_round, source, event }]`, а також
+  `me.vote_weight` і `me.vote_bonus`. Клієнт показує бейдж «Голос ×2» біля гравця і рядок «Ваш голос у цьому
+  голосуванні рахується як 2» у вікні голосування.
 
 ## Захист прихованих даних
 
@@ -233,6 +284,7 @@ discussion → voting → result → [event] → наступний раунд /
 | `game:vote-cast` | `{ voter_id, target_id \| null, changed, voted, total }` |
 | `game:action-card-used` | `{ player_id, player_card_id, card, target_id, result, round, phase }` |
 | `game:action-card-result` | `{ player_card_id, result }` — лише власнику |
+| `game:event-personal` | `{ player_id, text: { uk, en, de } }` — лише гравцю, якого зачепила подія |
 | `game:event` | `{ kind, trigger, source, round, event }` |
 | `game:player-eliminated` | `{ player_id, reason, round, votes, character }` |
 | `game:finished` | `{ winners, reason, round }` |

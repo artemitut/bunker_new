@@ -125,15 +125,41 @@
 
   // ---------------------------------------------------------------- formatting
 
+  const THEME_CATEGORIES = ['military', 'biological', 'cosmic', 'natural', 'climate', 'technological'];
+
   const initialOf = (name) => (String(name || '?').trim()[0] || '?').toUpperCase();
 
+  /**
+   * Дані для SVG-портрета (js/portrait.js): власний персонаж — повністю, чужі — лише відкриті біологія й професія.
+   * Поза грою (лобі) та для ведучого портрета немає — лишається кружечок з ініціалом.
+   */
+  function portraitData(player) {
+    if (!player || !global.portrait || !store.state || !store.state.game) return null;
+    const lobby = store.lobby();
+    if (!lobby || lobby.status === 'waiting') return null;
+    if (lobby.has_host && player.is_host) return null;
+    const own = store.sameId(player.id, store.myPlayerId()) && !store.isGameHost() ? store.myCharacter() : null;
+    const source = own && Object.keys(own).length ? own : (player.revealed || {});
+    const biology = source.biology || null;
+    const profession = source.profession || null;
+    return {
+      seed: `${player.id}:${player.nickname || ''}`,
+      gender: biology ? biology.gender : null,
+      age: biology ? biology.age : null,
+      category: profession ? profession.category : null,
+    };
+  }
+
   function avatar(player, size = '') {
-    return h('span', {
-      class: ['avatar', size && `avatar--${size}`],
+    const data = portraitData(player);
+    const el = h('span', {
+      class: ['avatar', size && `avatar--${size}`, data && 'avatar--portrait'],
       style: { '--avatar': (player && player.avatar_color) || '#4f8cff' },
       attrs: { 'aria-hidden': 'true' },
-      text: initialOf(player && player.nickname),
+      text: data ? null : initialOf(player && player.nickname),
     });
+    if (data) el.appendChild(global.portrait.build(data));
+    return el;
   }
 
   /** Значення характеристики поточною мовою. */
@@ -212,6 +238,8 @@
     });
     document.body.classList.remove('is-loading');
     document.body.dataset.currentScreen = name;
+    // Тема катастрофи діє лише за ігровим столом і на фінальному екрані
+    if (name !== 'game' && name !== 'final') delete document.body.dataset.disasterTheme;
     updateSpectatorMode();
     if (changed && name !== 'loading') {
       const heading = $(`[data-screen="${name}"] h1`);
@@ -1400,7 +1428,13 @@
     const disaster = game.disaster;
     const panel = $('#disaster-panel');
     panel.hidden = !disaster;
-    if (!disaster) return;
+    if (!disaster) {
+      delete document.body.dataset.disasterTheme;
+      return;
+    }
+    // Палітра інтерфейсу й 3D-сцени під категорію катастрофи (css/style.css, js/scene3d.js)
+    const theme = THEME_CATEGORIES.includes(disaster.category) ? disaster.category : 'unknown';
+    if (document.body.dataset.disasterTheme !== theme) document.body.dataset.disasterTheme = theme;
     setText($('#disaster-name'), i18n.localize(disaster, 'name'));
     // 3D-голограма катастрофи (js/scene3d.js) монтується за цим атрибутом
     panel.dataset.scene3dGlobe = disaster.category || 'unknown';
@@ -1501,6 +1535,10 @@
     if (isGameHostPlayer) badges.push(h('span', { class: 'badge badge--accent', i18n: 'lobby.host_badge' }));
     else badges.push(playerStatusBadge(player));
     if (info && info.immune.has(String(player.id))) badges.push(h('span', { class: 'badge badge--primary', i18n: 'game.vote.immune' }));
+    const bonusWeight = final ? null : store.voteBonusOf(player.id);
+    if (bonusWeight && status !== 'eliminated') {
+      badges.push(h('span', { class: 'badge badge--accent', i18n: 'game.vote.bonus_badge', i18nParams: { weight: bonusWeight } }));
+    }
     if (final && player.eliminated_in_round) badges.push(h('span', { class: 'badge badge--muted', i18n: 'game.finished.eliminated_in_round', i18nParams: { round: player.eliminated_in_round } }));
 
     const card = h('li', {
@@ -1590,6 +1628,8 @@
     $('#my-cards-panel').hidden = isHost || store.actionCards().length === 0;
     $('[data-game-tab="me"]').hidden = isHost;
     if (isHost) return;
+    const portraitSlot = $('#my-portrait');
+    if (portraitSlot) replaceChildren(portraitSlot, store.myPlayer() ? avatar(store.myPlayer(), 'xl') : null);
 
     const character = store.myCharacter();
     const revealed = store.myRevealed();
@@ -1912,6 +1952,15 @@
         if (!store.canVote()) {
           body.appendChild(h('p', { class: 'muted', i18n: store.isSpectator() ? 'game.vote.spectator_cannot_vote' : 'errors.vote_not_allowed' }));
           return;
+        }
+        const myWeight = store.myVoteWeight();
+        if (myWeight !== 1) {
+          body.appendChild(h('p', {
+            class: ['badge', myWeight > 1 ? 'badge--accent' : 'badge--warn'],
+            attrs: { id: 'my-vote-weight' },
+            i18n: myWeight > 1 ? 'game.vote.my_weight' : 'game.vote.cancelled',
+            i18nParams: myWeight > 1 ? { weight: myWeight } : undefined,
+          }));
         }
         const list = h('ul', { class: 'choice-list' });
         store.voteTargets().forEach((player) => {

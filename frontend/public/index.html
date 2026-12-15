@@ -32,6 +32,12 @@
       <div class="effects-switch" role="group" aria-label="Ефекти" data-i18n-aria-label="effects.title">
         <button type="button" class="btn btn--ghost btn--sm btn--icon" data-sound-toggle aria-pressed="true"><span data-sound-icon aria-hidden="true">🔊</span></button>
         <button type="button" class="btn btn--ghost btn--sm btn--icon" data-scene3d-toggle aria-pressed="true"><span aria-hidden="true" data-i18n="effects.scene3d_short">3D</span></button>
+        <select class="effects-switch__quality" data-scene3d-quality aria-label="Якість 3D" data-i18n-aria-label="effects.scene3d_quality">
+          <option value="auto" data-i18n="effects.quality_auto">Авто</option>
+          <option value="high" data-i18n="effects.quality_high">Висока</option>
+          <option value="medium" data-i18n="effects.quality_medium">Середня</option>
+          <option value="low" data-i18n="effects.quality_low">Низька</option>
+        </select>
       </div>
 
       <div class="lang-switch" role="group" aria-label="Мова інтерфейсу" data-i18n-aria-label="lang.label">
@@ -390,6 +396,7 @@
         <div class="game-col game-col--side" data-game-pane="me">
           <section class="panel character" id="my-character-panel" aria-labelledby="my-character-title">
             <div class="panel__head">
+              <span class="my-portrait" id="my-portrait" aria-hidden="true"></span>
               <h2 id="my-character-title" class="panel__title" data-i18n="game.my_character">Мій персонаж</h2>
               <span class="badge" id="my-revealed-count"></span>
             </div>
@@ -449,6 +456,8 @@
   <script src="/js/socket.js" defer></script>
   <script src="/js/game.js" defer></script>
   <script src="/js/sound.js" defer></script>
+  <script src="/js/portrait.js" defer></script>
+  <script src="/js/eventfx.js" defer></script>
   <script src="/js/ui.js" defer></script>
   <script src="/js/app.js" defer></script>
   <script type="module" src="/js/scene3d.js"></script>

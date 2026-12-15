@@ -1115,3 +1115,155 @@ body.is-spectator .attr__reveal { display: none; }
 .effects-switch [aria-pressed="false"] { opacity: 0.55; }
 .effects-switch [aria-pressed="false"][data-scene3d-toggle] span { text-decoration: line-through; }
 .scene3d-unsupported [data-scene3d-toggle] { display: none; }
+.effects-switch .effects-switch__quality {
+  width: auto;
+  min-height: 36px;
+  padding: 4px 26px 4px 10px;
+  border-radius: 999px;
+  border-color: transparent;
+  background-color: var(--surface-3);
+  font-size: 0.85rem;
+}
+.scene3d-unsupported [data-scene3d-quality] { display: none; }
+@media (max-width: 520px) {
+  .effects-switch .effects-switch__quality { max-width: 92px; padding-right: 18px; }
+}
+
+/* ==========================================================================
+   Тема під катастрофу (body[data-disaster-theme], ставить ui.renderDisaster)
+   Акцентний колір, тонований фон і рамки панелей залежать від категорії катастрофи.
+   Контраст тексту на акценті (--accent-contrast) ≥ 4.5:1. Режим спостерігача має пріоритет.
+   ========================================================================== */
+
+body[data-disaster-theme]:not(.is-spectator) {
+  --theme-glow: rgba(240, 166, 58, 0.10);
+  --theme-glow-2: rgba(240, 166, 58, 0.04);
+  background-image:
+    radial-gradient(1200px 600px at 15% -10%, var(--theme-glow), transparent 70%),
+    radial-gradient(900px 500px at 110% 110%, var(--theme-glow-2), transparent 70%);
+  background-attachment: fixed;
+  transition: background-color 0.6s ease;
+}
+
+body[data-disaster-theme="military"]:not(.is-spectator) {
+  --accent: #ff7a59;
+  --accent-strong: #ff9a7f;
+  --accent-contrast: #1f0700;
+  --border: #4a3634;
+  --surface: #221b1c;
+  --surface-2: #2a2122;
+  --theme-glow: rgba(255, 90, 60, 0.16);
+  --theme-glow-2: rgba(255, 170, 60, 0.07);
+}
+
+body[data-disaster-theme="biological"]:not(.is-spectator) {
+  --accent: #82e36c;
+  --accent-strong: #a4f08f;
+  --accent-contrast: #0b1a06;
+  --border: #33463a;
+  --surface: #1a211c;
+  --surface-2: #202a23;
+  --theme-glow: rgba(125, 255, 106, 0.13);
+  --theme-glow-2: rgba(200, 255, 90, 0.05);
+}
+
+body[data-disaster-theme="cosmic"]:not(.is-spectator) {
+  --accent: #b99dff;
+  --accent-strong: #d0bcff;
+  --accent-contrast: #160b2e;
+  --border: #3d3758;
+  --surface: #1d1b2a;
+  --surface-2: #242134;
+  --theme-glow: rgba(180, 140, 255, 0.16);
+  --theme-glow-2: rgba(90, 160, 255, 0.07);
+}
+
+body[data-disaster-theme="natural"]:not(.is-spectator) {
+  --accent: #e8b04a;
+  --accent-strong: #f5c56d;
+  --accent-contrast: #1c1203;
+  --border: #4a4032;
+  --surface: #221e18;
+  --surface-2: #2a251d;
+  --theme-glow: rgba(255, 179, 71, 0.14);
+  --theme-glow-2: rgba(160, 110, 60, 0.08);
+}
+
+body[data-disaster-theme="climate"]:not(.is-spectator) {
+  --accent: #72d9ff;
+  --accent-strong: #9be5ff;
+  --accent-contrast: #04161f;
+  --border: #2f4652;
+  --surface: #18212a;
+  --surface-2: #1d2833;
+  --theme-glow: rgba(111, 227, 255, 0.15);
+  --theme-glow-2: rgba(230, 251, 255, 0.05);
+}
+
+body[data-disaster-theme="technological"]:not(.is-spectator) {
+  --accent: #4fe3f0;
+  --accent-strong: #84eef7;
+  --accent-contrast: #031a1d;
+  --border: #2d4a4e;
+  --surface: #172124;
+  --surface-2: #1c292d;
+  --theme-glow: rgba(60, 240, 255, 0.13);
+  --theme-glow-2: rgba(255, 226, 90, 0.06);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body[data-disaster-theme] { transition: none; }
+}
+
+/* ==========================================================================
+   SVG-портрети персонажів (js/portrait.js)
+   ========================================================================== */
+
+.avatar--portrait {
+  padding: 0;
+  overflow: hidden;
+  background: var(--avatar, #4f8cff);
+}
+.avatar--portrait .portrait { display: block; width: 100%; height: 100%; }
+.portrait__bg { fill: rgba(10, 12, 16, 0.35); }
+.avatar--xl { width: 72px; height: 72px; font-size: 1.6rem; }
+.player-card.is-eliminated .avatar--portrait,
+.seat.is-disconnected .avatar--portrait { filter: grayscale(1) brightness(0.75); }
+.my-portrait:empty { display: none; }
+.my-portrait { flex: none; margin-right: 10px; }
+
+/* ==========================================================================
+   Реакція на події без 3D (2D-режим): короткий ефект поверх інтерфейсу
+   ========================================================================== */
+
+.event-fx {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  pointer-events: none;
+  opacity: 0;
+}
+.event-fx--flicker { background: #000; animation: event-fx-flicker 1.6s steps(1, end) 1; }
+.event-fx--alarm { background: radial-gradient(circle at 50% 50%, transparent 40%, rgba(255, 40, 30, 0.35)); animation: event-fx-pulse 0.9s ease-in-out 3; }
+.event-fx--water { background: linear-gradient(180deg, rgba(60, 160, 255, 0.22), transparent 60%); animation: event-fx-fade 2.4s ease-out 1; }
+.event-fx--smoke { background: radial-gradient(circle at 50% 120%, rgba(90, 80, 70, 0.55), transparent 70%); animation: event-fx-fade 3s ease-out 1; }
+.event-fx--sick { background: radial-gradient(circle at 50% 50%, transparent 35%, rgba(110, 220, 80, 0.25)); animation: event-fx-fade 2.6s ease-out 1; }
+.event-fx--good { background: radial-gradient(circle at 50% 40%, rgba(255, 220, 130, 0.25), transparent 65%); animation: event-fx-fade 2.2s ease-out 1; }
+.event-fx--shake { animation: event-fx-fade 0.8s ease-out 1; background: rgba(120, 100, 80, 0.15); }
+body.is-event-shake .app-main,
+body.is-event-shake main { animation: event-fx-shake 0.6s ease-in-out 1; }
+
+@keyframes event-fx-flicker {
+  0% { opacity: 0.6; } 10% { opacity: 0; } 18% { opacity: 0.75; } 26% { opacity: 0.1; } 40% { opacity: 0.55; } 55% { opacity: 0; } 70% { opacity: 0.3; } 100% { opacity: 0; }
+}
+@keyframes event-fx-pulse { 0%, 100% { opacity: 0; } 50% { opacity: 1; } }
+@keyframes event-fx-fade { 0% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes event-fx-shake {
+  0%, 100% { transform: translate(0, 0); } 20% { transform: translate(-4px, 2px); } 40% { transform: translate(4px, -2px); } 60% { transform: translate(-3px, -1px); } 80% { transform: translate(2px, 1px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .event-fx--flicker, .event-fx--alarm { animation: event-fx-fade 1.2s ease-out 1; background: rgba(0, 0, 0, 0.25); }
+  body.is-event-shake .app-main,
+  body.is-event-shake main { animation: none; }
+}

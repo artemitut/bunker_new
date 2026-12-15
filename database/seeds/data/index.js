@@ -21,7 +21,7 @@ module.exports = {
     { model: 'ActionCard', label: 'action_cards', minCount: 27, records: [...require('./actionCards'), ...extended.actionCards] },
     { model: 'Disaster', label: 'disasters', minCount: 20, records: [...require('./disasters'), ...extended.disasters] },
     { model: 'BunkerEvent', label: 'bunker_events', minCount: 20, records: [...require('./bunkerEvents'), ...extended.bunkerEvents] },
-    { model: 'GameEvent', label: 'game_events', minCount: 20, records: [...require('./gameEvents'), ...extended.gameEvents] },
+    { model: 'GameEvent', label: 'game_events', minCount: 19, records: [...require('./gameEvents'), ...extended.gameEvents] },
   ],
   settings: require('./gameSettings'),
 };

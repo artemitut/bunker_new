@@ -236,6 +236,11 @@ async function buildState(bundle, viewerUserId, { transaction, includeChat = fal
       required_reveals_this_round: isPlaying ? revealService.requiredReveals(rctx, me) : 0,
       missing_reveals: isPlaying ? revealService.missingReveals(rctx, me) : 0,
       next_reveal: isPlaying ? revealService.nextReveal(rctx, me) : null,
+      // Вага мого голосу в найближчому голосуванні (картки ×2, бонус події +1) і бонус від події, якщо є
+      vote_weight: isPlaying && IN_GAME_STATUSES.includes(lobby.status) ? modifiers.voteWeight(rctx, me.id) : 0,
+      vote_bonus: isPlaying && IN_GAME_STATUSES.includes(lobby.status)
+        ? modifiers.voteBonuses(rctx).find((bonus) => bonus.player_id === me.id) || null
+        : null,
       blocked,
       action_cards: actionCards.map((card) => ({
         id: card.id,
@@ -285,6 +290,8 @@ async function buildState(bundle, viewerUserId, { transaction, includeChat = fal
           timer_expired: Boolean(gameState.timer_expired),
           alive_count: players.filter((p) => ['active', 'disconnected'].includes(p.status) && !(lobby.has_host && p.is_host)).length,
           immune: modifiers.immunePlayerIds(rctx),
+          // Додаткові голоси від подій («Голос молоді», «Рада старійшин»…) — публічні, про них пише системний чат
+          vote_bonuses: IN_GAME_STATUSES.includes(lobby.status) ? modifiers.voteBonuses(rctx) : [],
           blocked: Object.keys(gameState.blocked || {}).map(Number).filter((id) => modifiers.isBlocked(rctx, id)),
           voluntary_exit_open: Boolean(gameState.voluntary_exit && gameState.voluntary_exit.open),
           skip_vote_round: gameState.skip_vote_round || null,

@@ -3,7 +3,8 @@
 const { GameEvent, BunkerEvent, GameRound } = require('../../../models');
 const { weightedPick } = require('../../../utils/random');
 const { localizeJson } = require('../../../models/helpers');
-const { handlers, passesChance } = require('./handlers');
+const AppError = require('../../../utils/AppError');
+const { handlers, passesChance, SUPPORTED_EFFECT_TYPES } = require('./handlers');
 
 /** Публічна частина знімка події (без технічних параметрів імовірності). */
 function publicSnapshot(snapshot) {
@@ -35,13 +36,45 @@ function markUsed(ctx, kind, code) {
 }
 
 /**
+ * Виконує обробник, затримуючи його повідомлення чату: спершу йде оголошення події, потім — деталі ефекту.
+ * Повертає { outcome, flush }.
+ */
+async function runHandler(ctx, kind, snapshot, source) {
+  const handler = handlers[snapshot.effect_type];
+  if (!handler) {
+    // Невідомий тип ефекту — подія не застосовується (і не оголошується), щоб не працювати «вхолосту»
+    return { outcome: { skipped: true, unsupported: true }, flush: async () => {} };
+  }
+  const buffered = [];
+  const original = ctx.message;
+  ctx.message = async (key, params = {}, options = {}) => {
+    buffered.push([key, params, options]);
+    return null;
+  };
+  let outcome;
+  try {
+    outcome = (await handler(ctx, snapshot.effect_data || {}, { kind, source, code: snapshot.code })) || {};
+  } finally {
+    ctx.message = original;
+  }
+  return {
+    outcome,
+    flush: async () => {
+      for (const [key, params, options] of buffered) await ctx.message(key, params, options);
+    },
+  };
+}
+
+/**
  * Застосовує подію: обробник за effect_type, журнал у game_state, game_rounds, чат і game:event.
+ * Якщо обробник нічого не змінив ({ skipped: true }: немає відповідних гравців, місткість уже на межі тощо),
+ * подія не оголошується, не зараховується в max_times_per_game і функція повертає null.
  * @param {'bunker'|'game'} kind
  */
 async function applyEvent(ctx, kind, snapshot, { source = 'auto', trigger = null } = {}) {
-  const handler = handlers[snapshot.effect_type];
+  const { outcome, flush } = await runHandler(ctx, kind, snapshot, source);
+  if (outcome.skipped) return null;
   const effectData = snapshot.effect_data || {};
-  const outcome = handler ? await handler(ctx, effectData, { kind, source }) : { unsupported: true };
   markUsed(ctx, kind, snapshot.code);
 
   const entry = {
@@ -77,6 +110,7 @@ async function applyEvent(ctx, kind, snapshot, { source = 'auto', trigger = null
     description: { uk: snapshot.description_uk, en: snapshot.description_en, de: snapshot.description_de },
     ...extraTexts(effectData),
   }, { type: 'event' });
+  await flush();
   ctx.emit('game:event', { kind, trigger, source, round: ctx.round, event: entry.event, outcome });
   return entry;
 }
@@ -96,37 +130,61 @@ async function triggerBunkerEvent(ctx, trigger) {
   return applyEvent(ctx, 'bunker', event, { trigger });
 }
 
-/** Обирає активну ігрову подію (зважено) з урахуванням виключених типів і ліміту повторів. */
-async function pickGameEvent(ctx, { excludeTypes = [] } = {}) {
+function withinLimit(ctx, kind, event) {
+  const max = (event.effect_data || {}).max_times_per_game;
+  return max === undefined || timesUsed(ctx, kind, event.code) < Number(max);
+}
+
+/** Активні ігрові події (зважений пул) з урахуванням виключених типів і ліміту повторів. */
+async function gameEventPool(ctx, { excludeTypes = [] } = {}) {
   const events = await GameEvent.findAll({ where: { is_active: true }, transaction: ctx.transaction });
-  const pool = events.filter((event) => {
-    if (excludeTypes.includes(event.event_type)) return false;
-    const max = (event.effect_data || {}).max_times_per_game;
-    return max === undefined || timesUsed(ctx, 'game', event.code) < Number(max);
-  });
-  return weightedPick(pool);
+  return events.filter((event) => !excludeTypes.includes(event.event_type) && withinLimit(ctx, 'game', event));
+}
+
+async function pickGameEvent(ctx, options = {}) {
+  return weightedPick(await gameEventPool(ctx, options));
+}
+
+/**
+ * Пробує події зі зваженого пулу, доки одна не застосується: подія, яка зараз нічого не змінила б
+ * (наприклад, «Ресурсна криза» на останньому раунді), замінюється іншою.
+ */
+async function applyFirstApplicable(ctx, kind, pool, options) {
+  const candidates = [...pool];
+  while (candidates.length) {
+    const event = weightedPick(candidates);
+    candidates.splice(candidates.indexOf(event), 1);
+    const entry = await applyEvent(ctx, kind, event.toSnapshot(), options);
+    if (entry) return entry;
+  }
+  return null;
 }
 
 /** Випадкова (або обрана ведучим) ігрова подія. */
 async function triggerGameEvent(ctx, { eventId = null, source = 'auto', excludeTypes = [] } = {}) {
-  let event;
   if (eventId) {
-    event = await GameEvent.findOne({ where: { id: eventId, is_active: true }, transaction: ctx.transaction });
-  } else {
-    event = await pickGameEvent(ctx, { excludeTypes });
+    const event = await GameEvent.findOne({ where: { id: eventId, is_active: true }, transaction: ctx.transaction });
+    if (!event) return null;
+    const entry = await applyEvent(ctx, 'game', event.toSnapshot(), { source });
+    if (!entry) throw new AppError(409, 'errors.event_not_applicable', { event: { uk: event.name_uk, en: event.name_en, de: event.name_de } });
+    return entry;
   }
-  if (!event) return null;
-  return applyEvent(ctx, 'game', event.toSnapshot(), { source });
+  return applyFirstApplicable(ctx, 'game', await gameEventPool(ctx, { excludeTypes }), { source });
 }
 
 /** Випадкова подія бункера з довідника (картка random_event із source=bunker_events). */
 async function triggerRandomBunkerEvent(ctx, { ignoreChance = false, source = 'card' } = {}) {
   const events = await BunkerEvent.findAll({ where: { is_active: true }, transaction: ctx.transaction });
-  const event = weightedPick(events);
-  if (!event) return null;
-  const snapshot = event.toSnapshot();
-  if (!passesChance(snapshot.effect_data || {}, ignoreChance)) return null;
-  return applyEvent(ctx, 'bunker', snapshot, { source });
+  const pool = events.filter((event) => withinLimit(ctx, 'bunker', event));
+  if (!pool.length) return null;
+  if (!ignoreChance) {
+    const probe = weightedPick(pool);
+    if (!passesChance(probe.effect_data || {})) return null;
+    const entry = await applyEvent(ctx, 'bunker', probe.toSnapshot(), { source });
+    if (entry) return entry;
+    return applyFirstApplicable(ctx, 'bunker', pool.filter((event) => event !== probe), { source });
+  }
+  return applyFirstApplicable(ctx, 'bunker', pool, { source });
 }
 
 /** Подія для клієнта однією мовою (для журналу без перекладу на клієнті). */
@@ -141,4 +199,5 @@ module.exports = {
   triggerRandomBunkerEvent,
   pickGameEvent,
   localizedEvent,
+  SUPPORTED_EFFECT_TYPES,
 };

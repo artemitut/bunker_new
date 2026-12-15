@@ -90,6 +90,29 @@ async function swapAttribute(ctx, playerA, playerB, attribute) {
   return true;
 }
 
+/**
+ * Числовий вік персонажа. Основне джерело — структуроване поле player_characters.age
+ * (випадкове значення в межах age_min..age_max біології). Для старих або змінених вручну записів
+ * без нього вік шукається як число 1–120 у назві біології будь-якою мовою
+ * (напр. «Жінка, бісексуальна, 23», «Woman, bisexual, 23», «Frau, bisexuell, 23»).
+ * @returns {number|null}
+ */
+function ageOf(character) {
+  if (!character) return null;
+  const direct = Number(character.age);
+  if (character.age !== null && character.age !== undefined && Number.isFinite(direct) && direct > 0) return Math.floor(direct);
+  const biology = (character.snapshot || {}).biology || {};
+  for (const key of ['name_uk', 'name_en', 'name_de', 'name']) {
+    const text = typeof biology[key] === 'string' ? biology[key] : '';
+    const matches = text.match(/\d{1,3}/g) || [];
+    for (const match of matches.reverse()) {
+      const value = Number(match);
+      if (value >= 1 && value <= 120) return value;
+    }
+  }
+  return null;
+}
+
 function severityIndex(severity) {
   const index = HEALTH_SEVERITIES.indexOf(severity);
   return index === -1 ? 0 : index;
@@ -142,6 +165,7 @@ module.exports = {
   changeHealth,
   anyContagious,
   pickRandom,
+  ageOf,
   severityIndex,
   HealthCondition,
 };

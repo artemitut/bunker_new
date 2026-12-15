@@ -29,6 +29,66 @@ import * as THREE from './vendor/three/three.module.js';
 // ============================================================================ константи
 
 const STORAGE_KEY = 'bunker.scene3d';
+const QUALITY_KEY = 'bunker.scene3d.quality';
+const AUTO_OFF_KEY = 'bunker.scene3d.autoOff';
+const QUALITY_LEVELS = ['auto', 'high', 'medium', 'low'];
+
+/**
+ * Рівні якості 3D. auto — адаптивний pixelRatio (як раніше) з автоматичним переходом у 2D, якщо навіть
+ * мінімальні налаштування не тримають ~20 FPS. Ручні рівні фіксують роздільність, тіні й кількість частинок;
+ * перехід у 2D для них спрацьовує лише за стабільно дуже низького FPS.
+ */
+function qualityPreset(level, lowEnd) {
+  const dpr = window.devicePixelRatio || 1;
+  switch (level) {
+    case 'high':
+      return { level, adaptive: false, antialias: true, shadows: true, shadowSize: 2048, particles: 1, ratio: Math.min(dpr, 2), maxRatio: Math.min(dpr, 2), minRatio: Math.min(dpr, 2), globeRatio: 2 };
+    case 'medium':
+      return { level, adaptive: false, antialias: true, shadows: true, shadowSize: 512, particles: 0.6, ratio: Math.min(dpr, 1.25), maxRatio: Math.min(dpr, 1.25), minRatio: Math.min(dpr, 1.25), globeRatio: 1.5 };
+    case 'low':
+      return { level, adaptive: false, antialias: false, shadows: false, shadowSize: 256, particles: 0.35, ratio: Math.min(dpr, 0.75), maxRatio: Math.min(dpr, 0.75), minRatio: Math.min(dpr, 0.75), globeRatio: 1 };
+    default:
+      return {
+        level: 'auto',
+        adaptive: true,
+        antialias: !lowEnd,
+        shadows: true,
+        shadowSize: lowEnd ? 512 : 1024,
+        particles: lowEnd ? 0.5 : 1,
+        ratio: Math.min(dpr, lowEnd ? 1 : 1.5),
+        maxRatio: Math.min(dpr, 2),
+        minRatio: 0.6,
+        globeRatio: 2,
+      };
+  }
+}
+
+function readQuality() {
+  try {
+    const value = window.localStorage.getItem(QUALITY_KEY);
+    return QUALITY_LEVELS.includes(value) ? value : 'auto';
+  } catch {
+    return 'auto';
+  }
+}
+
+function writeQuality(level) {
+  try {
+    window.localStorage.setItem(QUALITY_KEY, level);
+  } catch {
+    /* без localStorage вибір діє до перезавантаження */
+  }
+}
+
+/** Тонування 3D-сцени під категорію катастрофи (body[data-disaster-theme]). */
+const THEME_TINTS = Object.freeze({
+  military: 0xff5a3c,
+  biological: 0x7dff6a,
+  cosmic: 0xb48cff,
+  natural: 0xffb347,
+  climate: 0x6fe3ff,
+  technological: 0x3cf0ff,
+});
 const LOCALES = ['uk', 'en', 'de'];
 const PHASES = ['auth', 'lobby', 'discussion', 'voting', 'eliminated', 'started', 'finished'];
 
@@ -61,6 +121,8 @@ const STRINGS = Object.freeze({
     enable: 'Увімкнути 3D-фон',
     unsupported: '3D-фон недоступний: браузер не підтримує WebGL 2',
     globe: 'Тактична голограма катастрофи: {category}',
+    quality: 'Якість 3D',
+    autoOff: '3D-фон вимкнено: пристрій не встигає його малювати. Увімкнути знову можна кнопкою «3D».',
     categories: {
       military: 'військова',
       biological: 'біологічна',
@@ -76,6 +138,8 @@ const STRINGS = Object.freeze({
     enable: 'Turn on 3D background',
     unsupported: '3D background unavailable: the browser does not support WebGL 2',
     globe: 'Tactical disaster hologram: {category}',
+    quality: '3D quality',
+    autoOff: 'The 3D background was turned off: this device can’t render it fast enough. Turn it back on with the “3D” button.',
     categories: {
       military: 'military',
       biological: 'biological',
@@ -91,6 +155,8 @@ const STRINGS = Object.freeze({
     enable: '3D-Hintergrund einschalten',
     unsupported: '3D-Hintergrund nicht verfügbar: Der Browser unterstützt WebGL 2 nicht',
     globe: 'Taktisches Katastrophen-Hologramm: {category}',
+    quality: '3D-Qualität',
+    autoOff: 'Der 3D-Hintergrund wurde ausgeschaltet: Das Gerät kann ihn nicht schnell genug darstellen. Mit der Schaltfläche „3D“ lässt er sich wieder einschalten.',
     categories: {
       military: 'militärisch',
       biological: 'biologisch',
@@ -357,6 +423,8 @@ const I18N_KEYS = Object.freeze({
   disable: 'effects.scene3d_disable',
   unsupported: 'effects.scene3d_unsupported',
   globe: 'effects.scene3d_globe',
+  quality: 'effects.scene3d_quality',
+  autoOff: 'effects.scene3d_auto_off',
 });
 
 function tr(key, params = {}) {
@@ -686,6 +754,54 @@ const PARTICLE_FRAGMENT = /* glsl */ `
   }
 `;
 
+/** Частинки ефектів подій: дим піднімається (uRise > 0), вода падає (uRise < 0). */
+const FX_VERTEX = /* glsl */ `
+  uniform float uTime;
+  uniform float uSize;
+  uniform float uPixelRatio;
+  uniform float uOpacity;
+  uniform float uRise;
+  uniform float uSpread;
+  uniform vec3 uBoxMin;
+  uniform vec3 uBoxSize;
+  attribute vec3 aSeed;
+  varying float vAlpha;
+  varying float vRot;
+  void main() {
+    float t = uTime;
+    vec3 p = position;
+    p.y += uRise * t * (0.6 + aSeed.y * 1.4);
+    p.x += sin(t * (0.8 + aSeed.x) + aSeed.z * 6.2831) * uSpread;
+    p.z += cos(t * (0.6 + aSeed.z) + aSeed.x * 6.2831) * uSpread * 0.5;
+    p = uBoxMin + mod(p - uBoxMin, uBoxSize);
+    float h = clamp((p.y - uBoxMin.y) / uBoxSize.y, 0.0, 1.0);
+    float fade = uRise > 0.0 ? smoothstep(0.0, 0.15, h) * (1.0 - smoothstep(0.6, 1.0, h)) : smoothstep(0.0, 0.1, h);
+    vec4 mv = modelViewMatrix * vec4(p, 1.0);
+    gl_Position = projectionMatrix * mv;
+    vAlpha = uOpacity * fade * (0.55 + 0.45 * aSeed.z);
+    vRot = aSeed.x * 6.2831 + t * (aSeed.y - 0.5);
+    float grow = uRise > 0.0 ? (0.6 + h * 1.6) : 0.6;
+    gl_PointSize = uSize * (0.5 + aSeed.z) * grow * uPixelRatio * (8.0 / max(-mv.z, 0.1));
+  }
+`;
+
+const FX_FRAGMENT = /* glsl */ `
+  uniform vec3 uColor;
+  uniform float uStretch;
+  varying float vAlpha;
+  varying float vRot;
+  void main() {
+    vec2 c = gl_PointCoord - 0.5;
+    c.y /= max(uStretch, 0.2);
+    c.x *= uStretch > 1.5 ? 2.2 : 1.0;
+    float d = length(c);
+    float a = (uStretch > 1.5 ? 1.0 - smoothstep(0.1, 0.5, d) : pow(1.0 - smoothstep(0.0, 0.5, d), 2.0)) * vAlpha;
+    if (a < 0.003) discard;
+    gl_FragColor = vec4(uColor, a);
+    #include <colorspace_fragment>
+  }
+`;
+
 const ATMOSPHERE_VERTEX = /* glsl */ `
   varying vec3 vNormalV;
   varying vec3 vViewV;
@@ -815,8 +931,21 @@ const DOOR_FRONT = 0.56;
 const LATCH_LOCKED = 1.72;
 const LATCH_OPEN = 1.22;
 
+/** Параметри ефектів подій для 3D-сцени. */
+const FX_SETTINGS = Object.freeze({
+  blackout: { duration: 3.2 },
+  alarm: { duration: 4.5, tint: 0xff2a1a, tintAmount: 0.3, shake: 0.06 },
+  water: { duration: 5, tint: 0x3d8cff, tintAmount: 0.25, particles: { rise: -3.4, color: 0xd2ebff, size: 5, stretch: 3, spread: 0.06, opacity: 1, box: [[-3.4, -3, 1.2], [6.8, 7.5, 2.4]] } },
+  fire: { duration: 6, tint: 0xff7a2a, tintAmount: 0.28, flicker: true, particles: { rise: 0.55, color: 0x6a5a4e, size: 38, stretch: 1, spread: 0.45, opacity: 0.45, box: [[-6, -3, 0.5], [12, 7, 4]] } },
+  steam: { duration: 6, tint: 0xc9d3dc, tintAmount: 0.3, fog: 0.035, particles: { rise: 0.35, color: 0xb9c2cc, size: 42, stretch: 1, spread: 0.6, opacity: 0.22, box: [[-6, -3, 0.5], [12, 7, 4]] } },
+  sick: { duration: 5.5, tint: 0x7dff6a, tintAmount: 0.32, fog: 0.03, particles: { rise: 0.18, color: 0x9be37a, size: 42, stretch: 1, spread: 0.7, opacity: 0.16, box: [[-6, -3, 0.5], [12, 7, 4]] } },
+  quake: { duration: 2.6, shake: 0.32, ash: 0.9 },
+  good: { duration: 4.5, tint: 0xffd58a, tintAmount: 0.22, interior: 160 },
+  radio: { duration: 4, tint: 0x4f9dff, tintAmount: 0.15, leds: 0x4fa8ff },
+});
+
 class BunkerScene {
-  constructor(canvas) {
+  constructor(canvas, level = 'auto') {
     this.canvas = canvas;
     this.running = false;
     this.contextLost = false;
@@ -827,20 +956,26 @@ class BunkerScene {
 
     const coarse = Boolean(coarsePointerQuery && coarsePointerQuery.matches);
     const lowEnd = coarse || (navigator.hardwareConcurrency || 8) <= 4;
+    const preset = qualityPreset(level, lowEnd);
     this.quality = {
-      lowEnd,
-      maxRatio: Math.min(window.devicePixelRatio || 1, 2),
-      ratio: Math.min(window.devicePixelRatio || 1, lowEnd ? 1 : 1.5),
-      minRatio: 0.6,
+      ...preset,
+      lowEnd: lowEnd || level === 'low',
       sumDt: 0,
       frames: 0,
       goodWindows: 0,
+      slowWindows: 0,
       degraded: 0,
+      warmup: 2,
     };
+    this.onTooSlow = null;
+    this.fx = null;
+    this.themeColor = new THREE.Color(0xffffff);
+    this.themeMix = 0;
+    this.themeTarget = 0;
 
     this.renderer = new THREE.WebGLRenderer({
       canvas,
-      antialias: !lowEnd,
+      antialias: preset.antialias,
       alpha: false,
       powerPreference: lowEnd ? 'low-power' : 'high-performance',
       stencil: false,
@@ -849,7 +984,7 @@ class BunkerScene {
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.enabled = preset.shadows;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
     this.scene = new THREE.Scene();
@@ -880,6 +1015,7 @@ class BunkerScene {
     this.buildProps();
     this.buildLights();
     this.buildParticles();
+    this.buildFxParticles();
 
     this.scene.background = new THREE.Color(PRESETS.auth.fogColor);
     this.scene.fog = new THREE.FogExp2(PRESETS.auth.fogColor, PRESETS.auth.fogDensity);
@@ -1308,8 +1444,8 @@ class BunkerScene {
     const key = new THREE.SpotLight(p.keyColor, p.keyIntensity, 0, 0.46, 0.65, 2);
     key.position.set(-3.6, 6.2, 4.6);
     key.target.position.set(0.4, -0.5, 0.2);
-    key.castShadow = true;
-    const shadowSize = this.quality.lowEnd ? 512 : 1024;
+    key.castShadow = this.quality.shadows;
+    const shadowSize = this.quality.shadowSize;
     key.shadow.mapSize.set(shadowSize, shadowSize);
     key.shadow.bias = -0.0004;
     key.shadow.normalBias = 0.02;
@@ -1411,9 +1547,201 @@ class BunkerScene {
       this.scene.add(points);
       return { points, material, geometry, count };
     };
-    const factor = this.quality.lowEnd ? 0.5 : 1;
+    const factor = this.quality.particles;
     this.dust = make(Math.round(1400 * factor), 21, { size: 2.6, fall: 0, beam: 1.6, color: 0xffd7a8, additive: true });
     this.ash = make(Math.round(700 * factor), 42, { size: 9, fall: 1, beam: 0, color: 0xa3a3a3, additive: false });
+  }
+
+  /** Окрема система частинок для ефектів подій (дим, вода, отруйний туман); прихована, доки ефект не грає. */
+  buildFxParticles() {
+    const count = Math.max(80, Math.round(900 * this.quality.particles));
+    const rand = mulberry32(4242);
+    const positions = new Float32Array(count * 3);
+    const seeds = new Float32Array(count * 3);
+    for (let i = 0; i < count; i += 1) {
+      positions[i * 3] = rand();
+      positions[i * 3 + 1] = rand();
+      positions[i * 3 + 2] = rand();
+      seeds[i * 3] = rand();
+      seeds[i * 3 + 1] = rand();
+      seeds[i * 3 + 2] = rand();
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geometry.setAttribute('aSeed', new THREE.BufferAttribute(seeds, 3));
+    const unit = positions.slice();
+    const material = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uSize: { value: 10 },
+        uPixelRatio: { value: this.renderer.getPixelRatio() },
+        uOpacity: { value: 0 },
+        uRise: { value: 0.5 },
+        uSpread: { value: 0.3 },
+        uStretch: { value: 1 },
+        uBoxMin: { value: new THREE.Vector3() },
+        uBoxSize: { value: new THREE.Vector3(1, 1, 1) },
+        uColor: { value: new THREE.Color(0xffffff) },
+      },
+      vertexShader: FX_VERTEX,
+      fragmentShader: FX_FRAGMENT,
+      transparent: true,
+      depthWrite: false,
+    });
+    const points = new THREE.Points(geometry, material);
+    points.frustumCulled = false;
+    points.renderOrder = 7;
+    points.visible = false;
+    this.scene.add(points);
+    this.fxParticles = { points, material, geometry, unit, count };
+  }
+
+  /** Розміщує частинки ефекту в межах коробки [min, size] (позиції зберігаються в одиничному кубі). */
+  placeFxParticles(box) {
+    const { geometry, unit, material } = this.fxParticles;
+    const [min, size] = box;
+    const attr = geometry.getAttribute('position');
+    for (let i = 0; i < unit.length; i += 3) {
+      attr.array[i] = min[0] + unit[i] * size[0];
+      attr.array[i + 1] = min[1] + unit[i + 1] * size[1];
+      attr.array[i + 2] = min[2] + unit[i + 2] * size[2];
+    }
+    attr.needsUpdate = true;
+    material.uniforms.uBoxMin.value.set(min[0], min[1], min[2]);
+    material.uniforms.uBoxSize.value.set(size[0], size[1], size[2]);
+  }
+
+  /** Запускає ефект події (blackout | alarm | water | fire | steam | sick | quake | good | radio). */
+  playFx(kind) {
+    const settings = FX_SETTINGS[kind];
+    if (!settings) return false;
+    const scale = motionScale() < 1 ? 0.6 : 1;
+    this.fx = { kind, settings, time: 0, duration: settings.duration * scale };
+    const particles = settings.particles;
+    if (particles && this.fxParticles) {
+      const u = this.fxParticles.material.uniforms;
+      this.placeFxParticles(particles.box);
+      u.uRise.value = particles.rise;
+      u.uColor.value.setHex(particles.color);
+      u.uSize.value = particles.size;
+      u.uStretch.value = particles.stretch;
+      u.uSpread.value = particles.spread;
+      u.uTime.value = 0;
+    }
+    if (settings.shake) this.shake = Math.max(this.shake, settings.shake * motionScale());
+    if (!this.running && !this.contextLost) this.renderer.render(this.scene, this.camera);
+    return true;
+  }
+
+  /** Накладає активний ефект події та тонування теми катастрофи поверх освітлення фази. */
+  applyFx(dt) {
+    // Тема катастрофи: легке тонування туману й розсіяного світла
+    this.themeMix += (this.themeTarget - this.themeMix) * damp(dt, 1.2);
+    if (this.themeMix > 0.002) {
+      this.scene.fog.color.lerp(this.themeColor, this.themeMix);
+      this.scene.background.copy(this.scene.fog.color);
+      this.hemi.color.lerp(this.themeColor, this.themeMix * 0.8);
+    }
+
+    const fx = this.fx;
+    const points = this.fxParticles ? this.fxParticles.points : null;
+    if (!fx) {
+      if (points) points.visible = false;
+      return;
+    }
+    fx.time += dt;
+    const { settings } = fx;
+    const fadeIn = clamp(fx.time / 0.35, 0, 1);
+    const fadeOut = clamp((fx.duration - fx.time) / 1.2, 0, 1);
+    const strength = Math.min(fadeIn, fadeOut);
+    if (fx.time >= fx.duration) {
+      this.fx = null;
+      if (points) points.visible = false;
+      return;
+    }
+    const t = this.time;
+
+    if (settings.tint) {
+      this.tmpColor.setHex(settings.tint);
+      const amount = settings.tintAmount * strength;
+      this.scene.fog.color.lerp(this.tmpColor, amount);
+      this.scene.background.copy(this.scene.fog.color);
+      this.hemi.color.lerp(this.tmpColor, amount * 1.4);
+      this.fill.color.lerp(this.tmpColor, amount);
+    }
+    if (settings.fog) this.scene.fog.density += settings.fog * strength;
+
+    if (fx.kind === 'blackout' || settings.flicker) {
+      // Нерегулярні провали світла: сума синусоїд різних частот із порогом
+      const n = Math.sin(t * 37.1) * 0.5 + Math.sin(t * 13.7 + 1.3) * 0.35 + Math.sin(t * 61.9 + 0.4) * 0.15;
+      const base = fx.kind === 'blackout' ? (n > 0.15 ? 0.06 : 1) : 0.75 + 0.25 * Math.sin(t * 23.0);
+      const level = lerp(1, base, strength);
+      this.key.intensity *= level;
+      this.hemi.intensity *= lerp(1, Math.max(0.15, base), strength);
+      this.fill.intensity *= level;
+      this.shaft.material.uniforms.uIntensity.value *= level;
+      if (settings.flicker) {
+        this.fill.color.lerp(this.tmpColor.setHex(0xff8a3a), 0.5 * strength);
+        this.fill.intensity += 40 * strength * (0.6 + 0.4 * Math.sin(t * 17.0));
+      }
+    }
+
+    if (fx.kind === 'alarm') {
+      const wave = 0.5 + 0.5 * Math.sin(t * 9.0);
+      const level = strength * (0.35 + 0.65 * wave);
+      this.tmpColor.setHex(0xff2414);
+      this.beaconLights.forEach((light) => {
+        light.color.copy(this.tmpColor);
+        light.intensity = Math.max(light.intensity, level * 160);
+      });
+      this.beaconBeams.forEach((beam) => {
+        beam.material.uniforms.uColor.value.copy(this.tmpColor);
+        beam.material.uniforms.uIntensity.value = Math.max(beam.material.uniforms.uIntensity.value, level * 0.9);
+      });
+      this.beaconRotor.rotation.y += dt * 4 * strength * motionScale();
+      this.materials.lens.emissive.copy(this.tmpColor);
+      this.materials.lens.emissiveIntensity = Math.max(this.materials.lens.emissiveIntensity, level * 4);
+    }
+
+    if (settings.interior) {
+      this.interior.intensity += settings.interior * strength;
+      this.materials.tunnelEnd.color.multiplyScalar(1 + 1.6 * strength);
+    }
+
+    if (settings.leds) {
+      this.leds.forEach((led, i) => {
+        led.material.emissive.setHex(settings.leds);
+        led.material.emissiveIntensity = 2.6 * strength * (Math.sin(t * 11 + i * 2.1) > 0 ? 1 : 0.1);
+      });
+    }
+
+    if (settings.ash) {
+      const ashU = this.ash.material.uniforms;
+      ashU.uOpacity.value = Math.max(ashU.uOpacity.value, settings.ash * strength);
+      this.ash.points.visible = true;
+      if (fx.time < 1.2) this.shake = Math.max(this.shake, settings.shake * (1 - fx.time / 1.2) * motionScale());
+    }
+
+    if (points) {
+      const particles = settings.particles;
+      points.visible = Boolean(particles);
+      if (particles) {
+        const u = this.fxParticles.material.uniforms;
+        u.uTime.value = fx.time * motionScale();
+        u.uOpacity.value = particles.opacity * strength;
+      }
+    }
+  }
+
+  /** Тонування під тему катастрофи (null — без тонування). */
+  setTheme(category) {
+    const tint = category ? THEME_TINTS[category] : null;
+    if (tint) {
+      this.themeColor.setHex(tint).multiplyScalar(0.35);
+      this.themeTarget = 0.18;
+    } else {
+      this.themeTarget = 0;
+    }
   }
 
   // -------------------------------------------------------------- фази
@@ -1607,16 +1935,19 @@ class BunkerScene {
       this.cameraBase.z,
     );
     this.camera.lookAt(this.cameraTarget.x + this.parallax.x * 0.12 * amp, this.cameraTarget.y + this.parallax.y * 0.06 * amp, 0);
+    this.applyFx(dt);
   }
 
   frame(now) {
     if (!this.last) this.last = now;
-    const dt = Math.min(0.1, Math.max(0, (now - this.last) / 1000));
+    // Реальний час кадру (для оцінки FPS) і обмежений крок анімації
+    const realDt = Math.min(1, Math.max(0, (now - this.last) / 1000));
+    const dt = Math.min(0.1, realDt);
     this.last = now;
     this.time += dt;
     this.update(dt);
     this.renderer.render(this.scene, this.camera);
-    this.sampleQuality(dt);
+    this.sampleQuality(realDt);
     if (!this.canvas.classList.contains('is-ready')) this.canvas.classList.add('is-ready');
   }
 
@@ -1629,6 +1960,23 @@ class BunkerScene {
     const avg = q.sumDt / q.frames;
     q.sumDt = 0;
     q.frames = 0;
+    // Перші вікна після старту (компіляція шейдерів, завантаження) не враховуємо
+    if (q.warmup > 0) {
+      q.warmup -= 1;
+      return;
+    }
+    // Автоматичний перехід у 2D: навіть мінімальні налаштування не тримають ~20 FPS кілька вікон поспіль
+    const exhausted = !q.adaptive || (q.ratio <= q.minRatio && q.degraded === 1);
+    if (exhausted && avg > 1 / 20) {
+      q.slowWindows += 1;
+      if (q.slowWindows >= 3 && typeof this.onTooSlow === 'function') {
+        this.onTooSlow();
+        return;
+      }
+    } else {
+      q.slowWindows = 0;
+    }
+    if (!q.adaptive) return;
     if (avg > 1 / 40 && q.ratio > q.minRatio) {
       q.ratio = Math.max(q.minRatio, Math.round((q.ratio - 0.2) * 100) / 100);
       q.goodWindows = 0;
@@ -1657,6 +2005,7 @@ class BunkerScene {
     const ratio = this.renderer.getPixelRatio();
     this.dust.material.uniforms.uPixelRatio.value = ratio;
     this.ash.material.uniforms.uPixelRatio.value = ratio;
+    if (this.fxParticles) this.fxParticles.material.uniforms.uPixelRatio.value = ratio;
   }
 
   onResize() {
@@ -1672,11 +2021,12 @@ class BunkerScene {
     this.camera.updateProjectionMatrix();
     this.renderer.setPixelRatio(this.quality.ratio);
     this.renderer.setSize(w, h, false);
-    this.quality.maxRatio = Math.min(window.devicePixelRatio || 1, 2);
+    if (this.quality.adaptive) this.quality.maxRatio = Math.min(window.devicePixelRatio || 1, 2);
     if (this.dust) {
       this.dust.material.uniforms.uPixelRatio.value = this.renderer.getPixelRatio();
       this.ash.material.uniforms.uPixelRatio.value = this.renderer.getPixelRatio();
     }
+    if (this.fxParticles) this.fxParticles.material.uniforms.uPixelRatio.value = this.renderer.getPixelRatio();
     if (!this.running && !this.contextLost) this.renderer.render(this.scene, this.camera);
   }
 
@@ -1816,7 +2166,7 @@ class DisasterGlobe {
 
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'low-power', stencil: false });
     this.renderer.setClearColor(0x000000, 0);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, globeRatio()));
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(34, 1, 0.1, 20);
     this.camera.position.set(0, 0, 3.9);
@@ -2158,7 +2508,7 @@ class DisasterGlobe {
 
   resize() {
     const size = Math.max(32, Math.round(this.wrapper.clientWidth || 140));
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, globeRatio()));
     this.renderer.setSize(size, size, false);
     if (!this.running) this.renderOnce();
   }
@@ -2183,6 +2533,10 @@ class DisasterGlobe {
 
 // ============================================================================ контролер і публічний API
 
+function globeRatio() {
+  return qualityPreset(controller.quality, false).globeRatio;
+}
+
 const controller = {
   supported: detectWebGL2(),
   enabled: false,
@@ -2195,6 +2549,8 @@ const controller = {
   transientTimer: null,
   deferredPhase: null,
   initError: null,
+  quality: readQuality(),
+  theme: null,
 
   ensureCanvas() {
     if (this.canvas) return this.canvas;
@@ -2210,8 +2566,11 @@ const controller = {
   ensureScene() {
     if (this.scene) return this.scene;
     try {
-      this.scene = new BunkerScene(this.ensureCanvas());
+      this.scene = new BunkerScene(this.ensureCanvas(), this.quality);
       this.scene.applyPhase(this.phase, { instant: true });
+      this.scene.setTheme(this.theme);
+      this.scene.themeMix = this.scene.themeTarget;
+      this.scene.onTooSlow = () => this.autoFallback();
       return this.scene;
     } catch (error) {
       this.initError = error;
@@ -2241,7 +2600,74 @@ const controller = {
     globe.setRunning(this.shouldRun() && globe.visible);
   },
 
+  /** Пристрій не тягне 3D навіть на мінімумі: вимикаємо фон, запам'ятовуємо це й повідомляємо інтерфейс. */
+  autoFallback() {
+    if (!this.enabled) return;
+    // Для QA і скриншотів у програмному рендерингу: localStorage['bunker.scene3d.noAutoOff'] = '1'
+    try {
+      if (window.localStorage.getItem('bunker.scene3d.noAutoOff') === '1') return;
+    } catch {
+      /* без localStorage */
+    }
+    this.disable({ persist: true });
+    try {
+      window.localStorage.setItem(AUTO_OFF_KEY, '1');
+    } catch {
+      /* без localStorage */
+    }
+    window.dispatchEvent(new CustomEvent('scene3d:auto-disabled', { detail: { quality: this.quality, message: tr('autoOff') } }));
+  },
+
+  /** Перебудова сцени з новими параметрами якості (антиаліасинг і тіні задаються під час створення рендерера). */
+  rebuildScene() {
+    if (!this.scene) return;
+    this.scene.dispose();
+    this.scene = null;
+    if (this.canvas) {
+      this.canvas.remove();
+      this.canvas = null;
+    }
+    if (this.enabled && this.ensureScene()) this.refresh();
+    this.globes.forEach((globe) => globe.resize());
+  },
+
+  setQuality(level) {
+    const next = QUALITY_LEVELS.includes(level) ? level : 'auto';
+    writeQuality(next);
+    try {
+      window.localStorage.removeItem(AUTO_OFF_KEY);
+    } catch {
+      /* без localStorage */
+    }
+    if (next === this.quality) {
+      this.updateToggles();
+      return next;
+    }
+    this.quality = next;
+    this.rebuildScene();
+    this.updateToggles();
+    window.dispatchEvent(new CustomEvent('scene3d:quality', { detail: { quality: next } }));
+    return next;
+  },
+
+  setTheme(category) {
+    const next = THEME_TINTS[category] ? category : null;
+    this.theme = next;
+    if (this.scene) this.scene.setTheme(next);
+  },
+
+  playEffect(kind) {
+    if (!this.enabled || !this.scene) return false;
+    return this.scene.playFx(kind);
+  },
+
   updateToggles() {
+    document.querySelectorAll('[data-scene3d-quality]').forEach((select) => {
+      if (select.value !== this.quality) select.value = this.quality;
+      select.disabled = !this.supported;
+      if (!select.hasAttribute('data-i18n-aria-label')) select.setAttribute('aria-label', tr('quality'));
+      select.title = tr('quality');
+    });
     document.querySelectorAll('[data-scene3d-toggle]').forEach((button) => {
       if (!this.supported) {
         button.disabled = true;
@@ -2257,7 +2683,14 @@ const controller = {
   },
 
   enable({ persist = true } = {}) {
-    if (persist) writePreference(true);
+    if (persist) {
+      writePreference(true);
+      try {
+        window.localStorage.removeItem(AUTO_OFF_KEY);
+      } catch {
+        /* без localStorage */
+      }
+    }
     if (!this.supported) {
       this.updateToggles();
       return false;
@@ -2417,6 +2850,22 @@ function resolveAppPhase() {
   return normalizePhase(screen);
 }
 
+/**
+ * Дуже слабкий пристрій і користувач ще не обирав 3D явно: стартуємо у 2D.
+ * Також лишаємося у 2D, якщо раніше спрацював автоматичний перехід (поки користувач сам не ввімкне фон).
+ */
+function weakDeviceDefault() {
+  try {
+    if (window.localStorage.getItem(AUTO_OFF_KEY) === '1') return true;
+    if (window.localStorage.getItem(STORAGE_KEY) !== null) return false;
+  } catch {
+    return false;
+  }
+  const memory = Number(navigator.deviceMemory) || 8;
+  const cores = navigator.hardwareConcurrency || 8;
+  return memory <= 2 || cores <= 2;
+}
+
 function bindApp() {
   let scheduled = false;
   const sync = () => {
@@ -2460,10 +2909,23 @@ function bindApp() {
     const button = event.target instanceof Element ? event.target.closest('[data-scene3d-toggle]') : null;
     if (button) Scene3D.toggle();
   });
+  document.addEventListener('change', (event) => {
+    const select = event.target instanceof Element ? event.target.closest('[data-scene3d-quality]') : null;
+    if (select) controller.setQuality(select.value);
+  });
+  const syncTheme = () => controller.setTheme(document.body.dataset.disasterTheme || null);
+  new MutationObserver(syncTheme).observe(document.body, { attributes: true, attributeFilter: ['data-disaster-theme'] });
+  syncTheme();
   document.addEventListener('visibilitychange', () => controller.refresh());
   window.addEventListener('i18n:change', () => controller.updateLanguage());
   new MutationObserver(() => controller.updateLanguage()).observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
   window.addEventListener('storage', (event) => {
+    if (event.key === QUALITY_KEY) {
+      controller.quality = readQuality();
+      controller.rebuildScene();
+      controller.updateToggles();
+      return;
+    }
     if (event.key !== STORAGE_KEY) return;
     if (event.newValue === '0') controller.disable({ persist: false });
     else controller.enable({ persist: false });
@@ -2485,6 +2947,12 @@ const Scene3D = Object.freeze({
   toggle: () => (controller.enabled ? controller.disable() : controller.enable()),
   isEnabled: () => controller.enabled,
   isSupported: () => controller.supported,
+  /** Якість 3D: auto | high | medium | low (зберігається в localStorage). */
+  setQuality: (level) => controller.setQuality(level),
+  getQuality: () => controller.quality,
+  qualityLevels: Object.freeze([...QUALITY_LEVELS]),
+  /** Ефект події: blackout | alarm | water | fire | steam | sick | quake | good | radio (див. js/eventfx.js). */
+  playEventEffect: (kind) => controller.playEffect(kind),
   setAutoSync: (value) => {
     controller.autoSync = Boolean(value);
     return controller.autoSync;
@@ -2512,7 +2980,7 @@ function boot() {
   controller.phase = fromApp || pending || 'auth';
   document.documentElement.dataset.scene3dPhase = controller.phase;
   if (!controller.supported) document.documentElement.classList.add('scene3d-unsupported');
-  if (readPreference()) controller.enable({ persist: false });
+  if (readPreference() && !weakDeviceDefault()) controller.enable({ persist: false });
   else controller.updateToggles();
   bindApp();
   controller.scanGlobes();

@@ -3,7 +3,9 @@
 const { L } = require('../localized');
 
 /**
- * Розширений набір випадкових подій між раундами та особливих сценаріїв (15).
+ * Розширений набір випадкових подій між раундами та особливих сценаріїв (14).
+ * «Нестача кисню» (oxygen_shortage) прибрано: вона повністю дублювала «Ресурсну кризу» (double_elimination)
+ * і видаляється з наявних БД міграцією 20261214000003-events-audit.
  * event_type: between_rounds | special_scenario | crisis | opportunity
  * Будь-який текст для гравців усередині effect_data має варіанти *_uk / *_en / *_de.
  */
@@ -151,17 +153,6 @@ module.exports = [
       announcement_en: 'You’re running a fever. It looks like you caught something from someone in the bunker.',
       announcement_de: 'Du hast Fieber bekommen. Offenbar hast du dich bei jemandem im Bunker angesteckt.',
     },
-  },
-  {
-    code: 'oxygen_shortage',
-    name: L('Нестача кисню', 'Oxygen shortage', 'Sauerstoffmangel'),
-    description: L(
-      'Регенератори кисню не справляються. Цього разу бункер покинуть двоє — інакше задихнуться всі.',
-      'The oxygen regenerators can’t keep up. This time two people must leave the bunker — or everyone suffocates.',
-      'Die Sauerstoffregeneratoren schaffen es nicht mehr. Diesmal müssen zwei den Bunker verlassen — sonst ersticken alle.'
-    ),
-    rarity: 'rare', weight: 3, event_type: 'crisis', effect_type: 'double_elimination',
-    effect_data: { eliminations: 2, applies_to: 'next_vote', min_remaining_rounds: 2 },
   },
   {
     code: 'miracle_cure',

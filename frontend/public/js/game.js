@@ -600,6 +600,9 @@
     const gameImmune = data.state && data.state.game && Array.isArray(data.state.game.immune) ? data.state.game.immune : [];
     const immune = new Set([...((fromState && fromState.immune) || []), ...gameImmune].map(String));
     const verdict = fromState && fromState.verdict ? fromState.verdict : null;
+    // Додаткові голоси від подій: player_id → вага голосу (2 = подвійний голос)
+    const bonusList = data.state && data.state.game && Array.isArray(data.state.game.vote_bonuses) ? data.state.game.vote_bonuses : [];
+    const bonuses = new Map(bonusList.map((bonus) => [String(bonus.player_id), Number(bonus.weight) || 1 + (Number(bonus.extra) || 0)]));
     const total = fromState && Number.isFinite(Number(fromState.total)) ? Number(fromState.total) : voters.length;
 
     return {
@@ -611,6 +614,7 @@
       hasResults: Boolean(fromState && Array.isArray(fromState.results)),
       candidates,
       immune,
+      bonuses,
       verdict,
       anonymous: Boolean(settings().anonymous_voting),
     };
@@ -952,6 +956,11 @@
       emit('finished', { ...data.finished });
     },
 
+    'game:event-personal': (payload) => {
+      if (!isForCurrentLobby(payload) || !payload.text) return;
+      emit('event-personal', payload);
+    },
+
     'game:action-card-result': (payload) => {
       if (!payload || !payload.result) return;
       addPrivateResult({ ...payload.result, player_card_id: payload.player_card_id });
@@ -1085,6 +1094,19 @@
     discussionVotes,
     canVoteDiscussion,
     voteInfo,
+    myVoteWeight: () => {
+      const mine = me();
+      return mine && Number.isFinite(Number(mine.vote_weight)) ? Number(mine.vote_weight) : 1;
+    },
+    voteBonusOf: (playerId) => {
+      const list = data.state && data.state.game && Array.isArray(data.state.game.vote_bonuses) ? data.state.game.vote_bonuses : [];
+      const bonus = list.find((entry) => String(entry.player_id) === String(playerId));
+      return bonus ? Number(bonus.weight) || 1 + (Number(bonus.extra) || 0) : null;
+    },
+    myVoteBonus: () => {
+      const mine = me();
+      return mine && mine.vote_bonus ? mine.vote_bonus : null;
+    },
     canVote,
     voteTargets,
     actionCards,

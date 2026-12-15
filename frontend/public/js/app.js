@@ -471,6 +471,18 @@
       }
     });
 
+    global.addEventListener('scene3d:auto-disabled', () => {
+      ui.toast({ type: 'warning', key: 'effects.scene3d_auto_off', timeout: 8000 });
+      ui.announce(t('effects.scene3d_auto_off'));
+    });
+
+    store.on('event-personal', ({ text }) => {
+      const message = i18n.localize(text);
+      if (!message) return;
+      ui.toast({ type: 'warning', text: message, timeout: 7000 });
+      ui.announce(message);
+    });
+
     store.on('pause', ({ paused }) => {
       ui.toast({ type: paused ? 'warning' : 'info', key: paused ? 'game.pause.paused_toast' : 'game.pause.resumed_toast', timeout: 3000 });
       ui.announce(t(paused ? 'game.pause.paused_toast' : 'game.pause.resumed_toast'));
@@ -512,6 +524,13 @@
 
     store.on('event', (entry) => {
       const event = entry.event || entry;
+      // Візуальна реакція на подію: у 3D-сцені, а без 3D — короткий ефект поверх інтерфейсу
+      if (global.eventFx) {
+        const kind = global.eventFx.kindOf(entry);
+        const scene = global.Scene3D;
+        const played = scene && scene.isEnabled() && scene.playEventEffect(kind);
+        if (!played) global.eventFx.play2d(kind);
+      }
       onceOverlay(`event:${store.lobby() && store.lobby().id}:${entry.round}:${event.id || event.code || entry.received_at}`, () => ui.openEventOverlay(entry));
     });
 

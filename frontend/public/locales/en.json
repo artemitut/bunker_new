@@ -346,7 +346,9 @@
       "tie": "Tie between: {nicknames}",
       "tie_rule_random": "A tie is decided by lot",
       "tie_rule_revote": "A tie leads to a revote",
-      "verdict": "Leaving the bunker: {nicknames}"
+      "verdict": "Leaving the bunker: {nicknames}",
+      "bonus_badge": "Vote ×{weight}",
+      "my_weight": "Your vote counts as {weight} in this vote"
     },
     "overlay": {
       "eliminated_title": "Player eliminated",
@@ -795,7 +797,12 @@
       "host_resumed": "The host resumed the game: {seconds} s left in this phase",
       "timer_paused_by_vote": "A majority of living players ({votes}/{total}) paused the game to talk it over ({seconds} s left)",
       "timer_resumed_by_vote": "A majority of living players ({votes}/{total}) voted to continue: {seconds} s left in this phase",
-      "timer_auto_resumed": "The pause lasted more than {minutes} min, so the game resumed automatically: {seconds} s left in this phase"
+      "timer_auto_resumed": "The pause lasted more than {minutes} min, so the game resumed automatically: {seconds} s left in this phase",
+      "extra_vote_granted": "{nickname} gets an extra vote: their vote counts as {votes} in this vote",
+      "extra_vote_granted_next": "{nickname} gets an extra vote: their vote will count as {votes} in the next vote",
+      "event_immunity_granted": "{nickname} gets immunity thanks to the event",
+      "event_attribute_swapped": "{first} and {second} swapped their “{attribute}”",
+      "event_health_changed": "The event changed the health of players: {count}"
     }
   },
   "toast": {
@@ -878,7 +885,8 @@
     "extra_reveal_used": "The extra reveal has already been used this round",
     "reveals_pending": "All living players must first reveal this round’s required traits (not yet revealed: {players})",
     "host_controls_pause": "In a game with a host, only the host pauses and resumes",
-    "use_host_pause": "As the host, use the “Pause” button on the host panel"
+    "use_host_pause": "As the host, use the “Pause” button on the host panel",
+    "event_not_applicable": "The event “{event}” can’t be applied right now: it would change nothing"
   },
   "settings": {
     "title": "Settings",
@@ -1241,6 +1249,12 @@
     "scene3d_disable": "Turn off 3D background",
     "scene3d_unsupported": "3D background unavailable: the browser does not support WebGL 2",
     "scene3d_globe": "Tactical disaster hologram: {category}",
-    "scene3d_short": "3D"
+    "scene3d_short": "3D",
+    "scene3d_quality": "3D quality",
+    "quality_auto": "Auto",
+    "quality_high": "High",
+    "quality_medium": "Medium",
+    "quality_low": "Low",
+    "scene3d_auto_off": "The 3D background was turned off: this device can’t render it fast enough. Turn it back on with the “3D” button."
   }
 }

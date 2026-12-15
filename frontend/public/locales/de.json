@@ -346,7 +346,9 @@
       "tie": "Gleichstand zwischen: {nicknames}",
       "tie_rule_random": "Ein Gleichstand wird ausgelost",
       "tie_rule_revote": "Bei Gleichstand wird erneut abgestimmt",
-      "verdict": "Den Bunker verlässt: {nicknames}"
+      "verdict": "Den Bunker verlässt: {nicknames}",
+      "bonus_badge": "Stimme ×{weight}",
+      "my_weight": "Deine Stimme zählt in dieser Abstimmung {weight}-fach"
     },
     "overlay": {
       "eliminated_title": "Spieler ausgeschieden",
@@ -795,7 +797,12 @@
       "host_resumed": "Der Spielleiter setzt das Spiel fort: noch {seconds} s in dieser Phase",
       "timer_paused_by_vote": "Die Mehrheit der lebenden Spieler ({votes}/{total}) hat das Spiel für eine Besprechung pausiert (noch {seconds} s)",
       "timer_resumed_by_vote": "Die Mehrheit der lebenden Spieler ({votes}/{total}) hat für das Fortsetzen gestimmt: noch {seconds} s in dieser Phase",
-      "timer_auto_resumed": "Die Pause dauerte länger als {minutes} Min., daher geht das Spiel automatisch weiter: noch {seconds} s in dieser Phase"
+      "timer_auto_resumed": "Die Pause dauerte länger als {minutes} Min., daher geht das Spiel automatisch weiter: noch {seconds} s in dieser Phase",
+      "extra_vote_granted": "{nickname} erhält eine zusätzliche Stimme: In dieser Abstimmung zählt seine Stimme {votes}-fach",
+      "extra_vote_granted_next": "{nickname} erhält eine zusätzliche Stimme: In der nächsten Abstimmung zählt seine Stimme {votes}-fach",
+      "event_immunity_granted": "{nickname} ist dank des Ereignisses immun",
+      "event_attribute_swapped": "{first} und {second} haben ihre Eigenschaft „{attribute}“ getauscht",
+      "event_health_changed": "Das Ereignis hat den Gesundheitszustand von Spielern verändert: {count}"
     }
   },
   "toast": {
@@ -878,7 +885,8 @@
     "extra_reveal_used": "Die zusätzliche Aufdeckung wurde in dieser Runde bereits genutzt",
     "reveals_pending": "Zuerst müssen alle lebenden Spieler die Pflichtmerkmale dieser Runde aufdecken (noch offen: {players})",
     "host_controls_pause": "In einem Spiel mit Spielleiter pausiert und setzt nur der Spielleiter fort",
-    "use_host_pause": "Als Spielleiter nutzt du die Schaltfläche „Pause“ im Spielleiter-Bereich"
+    "use_host_pause": "Als Spielleiter nutzt du die Schaltfläche „Pause“ im Spielleiter-Bereich",
+    "event_not_applicable": "Das Ereignis „{event}“ lässt sich gerade nicht anwenden: Es würde nichts ändern"
   },
   "settings": {
     "title": "Einstellungen",
@@ -1241,6 +1249,12 @@
     "scene3d_disable": "3D-Hintergrund ausschalten",
     "scene3d_unsupported": "3D-Hintergrund nicht verfügbar: Der Browser unterstützt WebGL 2 nicht",
     "scene3d_globe": "Taktisches Katastrophen-Hologramm: {category}",
-    "scene3d_short": "3D"
+    "scene3d_short": "3D",
+    "scene3d_quality": "3D-Qualität",
+    "quality_auto": "Auto",
+    "quality_high": "Hoch",
+    "quality_medium": "Mittel",
+    "quality_low": "Niedrig",
+    "scene3d_auto_off": "Der 3D-Hintergrund wurde ausgeschaltet: Das Gerät kann ihn nicht schnell genug darstellen. Mit der Schaltfläche „3D“ lässt er sich wieder einschalten."
   }
 }

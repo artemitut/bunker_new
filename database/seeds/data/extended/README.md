@@ -14,7 +14,7 @@
 | `personalItems.js` | personal_items | 50 |
 | `disasters.js` | disasters | 15 |
 | `bunkerEvents.js` | bunker_events | 15 |
-| `gameEvents.js` | game_events | 15 |
+| `gameEvents.js` | game_events | 14 (дубль «Нестача кисню» прибрано у v5) |
 | `actionCards.js` | action_cards | 15 |
 
 ## Як встановити

@@ -76,6 +76,7 @@ async function enterPhase(ctx, phase, { seconds } = {}) {
 
 /** Початок раунду: скидання разових станів, запис game_rounds, події бункера, обговорення. */
 async function startRound(ctx, roundNumber) {
+  ctx.betweenRounds = false;
   ctx.lobby.current_round = roundNumber;
   const pending = ctx.gs.pending_eliminations;
   Object.assign(ctx.gs, freshRoundState());
@@ -110,6 +111,10 @@ async function startRound(ctx, roundNumber) {
 
 async function toVoting(ctx) {
   await reveal.autoReveal(ctx);
+  // Вікно «Доброволець», відкрите посеред раунду (картка), закривається з початком голосування
+  if (ctx.gs.voluntary_exit && ctx.gs.voluntary_exit.open && ctx.gs.voluntary_exit.round === ctx.round) {
+    ctx.gs.voluntary_exit.open = false;
+  }
   if (ctx.gs.skip_vote_round === ctx.round) {
     ctx.gs.skip_vote_round = null;
     await ctx.message('chat.system.no_elimination');
@@ -243,6 +248,9 @@ async function applyVerdict(ctx) {
   }
   if (!eliminated.length) await ctx.message('chat.system.no_elimination');
   ctx.gs.pending_eliminations = 1;
+  ctx.gs.verdict = { ...verdict, applied: true };
+  // Голосування раунду завершено: бонусні голоси від подій, видані на нього, більше не діють
+  mods.clearSpentVoteBonuses(ctx);
 
   const round = await currentRoundRow(ctx);
   if (round) {
@@ -255,6 +263,8 @@ async function applyVerdict(ctx) {
 
 /** Кінець раунду: подія round_end, перевірка фіналу, випадкова подія між раундами. */
 async function endRound(ctx) {
+  // Усе, що стається далі (round_end, подія між раундами), діє вже на наступний раунд
+  ctx.betweenRounds = true;
   await events.triggerBunkerEvent(ctx, 'round_end');
   const round = await currentRoundRow(ctx);
   if (round) {
